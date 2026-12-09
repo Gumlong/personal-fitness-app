@@ -2,7 +2,7 @@
 <resources>
     <style name="Theme.PersonalFitness" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowBackground">#F5F6FA</item>
-        <item name="android:colorAccent">#5141A5</item>
+        <item name="android:windowBackground">#F1F5FA</item>
+        <item name="android:colorAccent">#204BB8</item>
     </style>
 </resources>

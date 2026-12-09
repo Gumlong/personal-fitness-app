@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -15,7 +17,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -61,7 +65,11 @@ internal fun WorkoutTimerNotificationStatus(timer: WorkoutTimer) {
     }
 
     if (!canNotify && (timer.isRunning || timer.accumulatedMillis > 0L)) {
-        TextButton(onClick = { context.startActivity(notification.settingsIntent()) }) {
+        TextButton(
+            onClick = { context.startActivity(notification.settingsIntent()) },
+            modifier = Modifier.heightIn(min = 48.dp),
+            shape = MaterialTheme.shapes.medium,
+        ) {
             Text("开启通知栏计时")
         }
     }

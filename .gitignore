@@ -18,3 +18,8 @@ local.properties
 .env.*
 keystore.properties
 signing.properties
+
+# Local requirements, implementation plans, and design prototype
+/docs/
+/个人健身App-需求分析与开发计划.md
+/fitness-android-prototype.html

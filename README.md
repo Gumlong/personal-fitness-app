@@ -1,41 +1,42 @@
-# 个人健身 Android App
+# 个人健身 App
 
-App 提供离线训练日历。点日期后可以记录力量、有氧或休息，给力量训练添加组次并点选常用重量或填写自己的重量。今天的新训练可开始、暂停或继续计时，保存时填入已计时长。允许通知后，后台计时可在通知栏查看，点通知返回记录页。旧训练可以手动补录分钟和秒。
+一个用于记录训练、管理训练计划和追踪身体变化的中文 Android 应用。日历、计划、体重和健身相册可离线使用。需要复盘或分析照片时，可以用自己的火山方舟 API Key 连接豆包。
 
-## 运行
+当前版本 **0.6.1**，支持 **Android 8.0（API 26）及以上**。
 
-用 Android Studio 打开本目录，选择 JDK 17 或 21 作为 Gradle JDK，安装 Android SDK Platform 36 和 Android SDK Build-Tools 35.0.0。连接 Android 8.0 或更新版本的手机，选中 `app` 运行配置后运行。
+## 功能
 
-Windows 终端可以使用项目自带的 Gradle Wrapper。有 Android 设备或模拟器时可运行最后一条命令。
+- **日历与训练记录**。按天记录力量、有氧或休息。力量训练可记录动作、重量、组数和次数。支持计时与手动补录时长，授权通知后可在通知栏查看计时。
+- **训练计划与历史**。从离线动作库选择动作或添加自定义动作，保存常用计划，并从日历按计划训练。按本周、本月、本年或自定义日期范围查看训练记录、时长分布和单个动作的历史组次。
+- **体重与健身相册**。记录体重、设定目标并查看趋势，按拍摄日期整理体态照。
+- **AI 助手**。支持中文对话、餐食和动作照片分析、跨日期体态照对比，以及选定日期范围的训练复盘。复盘时可按需附带体重趋势，训练摘要和照片均可在发送前预览。
+
+## 配置 AI 助手
+
+1. 在火山方舟创建自己的 API Key，并开通所需的豆包视觉模型。 [获取 API Key](https://console.volcengine.com/ark/region:cn-beijing/docs/api-key)
+2. 在 App 中打开 **AI 助手 → 模型设置**，填入 API Key。点击 **获取模型列表** 和 **选择模型**，也可以手动输入模型 ID 或推理接入点 ID。
+3. 点击 **测试连接** 检查图文调用权限，然后点 **保存**。目录中出现的模型仍需账号开通和密钥授权。
+
+训练、体重、相册和聊天记录保存在设备上。API Key 使用 Android Keystore 管理的密钥加密保存。AI 聊天会向火山方舟发送当前消息及所需的近期对话文字，训练摘要和照片由你选定并确认后发送。照片发送副本会压缩并移除位置等原始元数据。
+
+## 从源码运行
+
+项目使用 Kotlin、Jetpack Compose、Material 3 和 Room。用 Android Studio 打开项目根目录，安装 Android SDK Platform 36 和 Build-Tools 35.0.0，将 Gradle JDK 设为 17 或 21。连接 Android 手机或启动模拟器，在 Android Studio 里运行 `app`。
+
+也可以在项目根目录使用自带的 Gradle Wrapper。
 
 ```powershell
-.\gradlew.bat testDebugUnitTest
-.\gradlew.bat assembleDebug
-.\gradlew.bat connectedDebugAndroidTest
+# Windows
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
 ```
 
-调试 APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。
-
-本机已准备好项目内的 SDK 和 Gradle 缓存。现有电脑可从项目目录离线重建。
-
-```powershell
-$fitnessTools = Join-Path $PWD '.toolchain'
-$env:JAVA_HOME = Join-Path $env:USERPROFILE '.jdks/graalvm-jdk-21.0.7'
-$env:ANDROID_HOME = Join-Path $fitnessTools 'android-sdk'
-$env:ANDROID_USER_HOME = Join-Path $fitnessTools 'android-user-home'
-$env:GRADLE_USER_HOME = Join-Path $fitnessTools 'gradle-user-home'
-$fitnessGradle = Join-Path $fitnessTools 'gradle-8.13/bin/gradle.bat'
-$fitnessInit = Join-Path $fitnessTools 'google-maven-mirror.init.gradle'
-& $fitnessGradle --init-script $fitnessInit --offline :app:testDebugUnitTest :app:assembleDebug
+```bash
+# macOS / Linux
+sh ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-## 从哪段代码开始看
+调试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。连接设备或模拟器后，可用同一 Wrapper 执行 `:app:connectedDebugAndroidTest`。
 
-1. `WorkoutCalendarScreen.kt` 根据选中日期展示当日训练。
-2. `WorkoutEditor.kt` 用 Compose 状态保存正在填写的表单，再提交一条训练记录。
-3. `WorkoutRepository.kt` 在 Room 事务里保存记录和组次。Room 的数据流变化后，日历和统计会随之更新。
-4. `WorkoutCalendarTest.kt` 用实际日期验证月历边界和混合训练的计数。
+## 动作库来源
 
-## 试用验收
-
-同一天保存一场力量训练和一场跑步。有氧和力量应各计 1 天，训练总天数应为 1 天。关闭 App 后重新打开，所填记录仍应可查。休息日可以独立标记，改成训练前会提示确认。
+离线动作库收录 1,324 个动作，资料来自 Hasan Emir Yıldırım 的 Exercises Dataset，随项目保留原始许可。 [上游项目](https://github.com/hasaneyldrm/exercises-dataset) · [动作数据许可](app/src/main/assets/exercises-data-LICENSE.txt)

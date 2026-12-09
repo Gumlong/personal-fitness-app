@@ -5,20 +5,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,21 +25,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personalfitness.app.assistant.AssistantSession
+import com.personalfitness.app.data.ProgressRepository
+import com.personalfitness.app.data.ProgressSnapshot
 import com.personalfitness.app.data.WorkoutDatabase
+import com.personalfitness.app.data.WorkoutDraft
 import com.personalfitness.app.data.WorkoutEntry
+import com.personalfitness.app.data.WorkoutPlan
 import com.personalfitness.app.data.WorkoutRepository
 import com.personalfitness.app.timer.WorkoutTimerNotification
-import com.personalfitness.app.ui.WorkoutCalendarScreen
+import com.personalfitness.app.ui.BodyProgressActions
+import com.personalfitness.app.ui.CalendarPlanActions
+import com.personalfitness.app.ui.FitnessMainPages
+import com.personalfitness.app.ui.FitnessTheme
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 
 class FitnessApplication : Application() {
-    val workouts: WorkoutRepository by lazy {
-        WorkoutRepository(WorkoutDatabase.open(this))
-    }
+    private val database by lazy { WorkoutDatabase.open(this) }
+    val workouts by lazy { WorkoutRepository(database) }
+    internal val progress by lazy { ProgressRepository(this, database) }
+    internal val assistant by lazy { AssistantSession(this) }
 }
 
 class MainActivity : ComponentActivity() {
@@ -48,47 +56,87 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) WorkoutTimerNotification(this).cancel()
         enableEdgeToEdge()
-        val workouts = (application as FitnessApplication).workouts
+        val fitness = application as FitnessApplication
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
+            FitnessTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    FitnessHome(workouts)
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+                            FitnessHome(fitness.workouts, fitness.progress, fitness.assistant)
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-private sealed interface CalendarState {
-    data object Loading : CalendarState
-    data object Unavailable : CalendarState
-    data class Ready(val entries: List<WorkoutEntry>) : CalendarState
+private sealed interface FitnessState {
+    data object Loading : FitnessState
+    data object Unavailable : FitnessState
+    data class Ready(
+        val entries: List<WorkoutEntry>,
+        val plans: List<WorkoutPlan>,
+        val draft: WorkoutDraft?,
+        val progress: ProgressSnapshot,
+    ) : FitnessState
 }
 
 @Composable
-private fun FitnessHome(repository: WorkoutRepository) {
+private fun FitnessHome(
+    repository: WorkoutRepository,
+    progressRepository: ProgressRepository,
+    assistant: AssistantSession,
+) {
     var retry by remember { mutableIntStateOf(0) }
-    val calendar = remember(repository, retry) {
-        repository.entries
-            .map<List<WorkoutEntry>, CalendarState> { CalendarState.Ready(it) }
-            .catch { emit(CalendarState.Unavailable) }
+    val data = remember(repository, progressRepository, retry) {
+        val ready: Flow<FitnessState> = combine(
+            repository.entries,
+            repository.plans,
+            repository.draft,
+            progressRepository.state,
+        ) { entries, plans, draft, progress ->
+            FitnessState.Ready(entries, plans, draft, progress)
+        }
+        ready.catch { emit(FitnessState.Unavailable) }
     }
-    val state by calendar.collectAsStateWithLifecycle(initialValue = CalendarState.Loading)
+    val state by data.collectAsStateWithLifecycle(initialValue = FitnessState.Loading)
     when (val current = state) {
-        is CalendarState.Ready -> WorkoutCalendarScreen(
+        is FitnessState.Ready -> FitnessMainPages(
             entries = current.entries,
-            onSave = repository::save,
-            onDelete = repository::delete,
+            assistant = assistant,
+            onSaveWorkout = repository::save,
+            onDeleteWorkout = repository::delete,
+            onSavePlan = repository::savePlan,
+            onDeletePlan = repository::deletePlan,
+            planActions = CalendarPlanActions(
+                plans = current.plans,
+                draft = current.draft,
+                startPlan = repository::startPlan,
+                saveDraft = repository::saveDraft,
+                deleteDraft = repository::deleteDraft,
+                finishDraft = repository::finishDraft,
+            ),
+            bodyProgress = BodyProgressActions(
+                snapshot = current.progress,
+                saveWeight = progressRepository::saveWeight,
+                deleteWeight = progressRepository::deleteWeight,
+                saveGoal = progressRepository::saveGoal,
+                importPhotos = progressRepository::importPhotos,
+                movePhoto = progressRepository::movePhoto,
+                deletePhoto = progressRepository::deletePhoto,
+                photoFile = progressRepository::photoFile,
+            ),
         )
 
-        CalendarState.Loading -> Box(
+        FitnessState.Loading -> Box(
             modifier = Modifier.fillMaxSize().safeDrawingPadding(),
             contentAlignment = Alignment.Center,
         ) {
             CircularProgressIndicator()
         }
 
-        CalendarState.Unavailable -> Box(
+        FitnessState.Unavailable -> Box(
             modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -102,31 +150,3 @@ private fun FitnessHome(repository: WorkoutRepository) {
         }
     }
 }
-
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF5141A5),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEAE5FB),
-    onPrimaryContainer = Color(0xFF281A63),
-    background = Color(0xFFF5F6FA),
-    onBackground = Color(0xFF20263B),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF20263B),
-    surfaceVariant = Color(0xFFECEEF6),
-    onSurfaceVariant = Color(0xFF505A73),
-    outlineVariant = Color(0xFFD9DDEA),
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFFBDB2FF),
-    onPrimary = Color(0xFF211759),
-    primaryContainer = Color(0xFF302950),
-    onPrimaryContainer = Color(0xFFE8E1FF),
-    background = Color(0xFF11141D),
-    onBackground = Color(0xFFF1F3FA),
-    surface = Color(0xFF1A1F2C),
-    onSurface = Color(0xFFF1F3FA),
-    surfaceVariant = Color(0xFF242B3B),
-    onSurfaceVariant = Color(0xFFAAB4CA),
-    outlineVariant = Color(0xFF303848),
-)

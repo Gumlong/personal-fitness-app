@@ -1,26 +1,31 @@
 package com.personalfitness.app.ui
 
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,9 +39,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -44,13 +51,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.personalfitness.app.data.PlannedExercise
 import com.personalfitness.app.data.SaveWorkoutResult
+import com.personalfitness.app.data.WorkoutDraft
 import com.personalfitness.app.data.WorkoutEntry
 import com.personalfitness.app.data.WorkoutKind
+import com.personalfitness.app.data.WorkoutPlan
 import com.personalfitness.app.data.WorkoutSet
 import com.personalfitness.app.timer.WorkoutTimer
 import com.personalfitness.app.timer.stopwatchText
@@ -58,21 +69,92 @@ import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-private data class SetDraft(
+internal data class SetDraft(
     val fieldId: Int,
     val exercise: String = "",
     val weight: String = "",
     val repetitions: String = "",
-)
+    val exerciseId: String? = null,
+    val isWarmup: Boolean = false,
+    val actionPosition: Int? = null,
+    val completedAtMillis: Long? = null,
+) {
+    fun toWorkoutSet(): WorkoutSet? {
+        val name = exercise.trim()
+        val reps = repetitions.trim().toIntOrNull() ?: return null
+        val kilos = weight.trim().replace(',', '.').toDoubleOrNull()
+        if (name.isEmpty() || reps <= 0) return null
+        if (weight.isNotBlank() && (kilos == null || !kilos.isFinite() || kilos < 0)) return null
+        return WorkoutSet(name, kilos, reps, exerciseId, isWarmup, actionPosition, completedAtMillis)
+    }
+
+    companion object {
+        fun fromSet(id: Int, set: WorkoutSet) = SetDraft(
+            fieldId = id,
+            exercise = set.exercise,
+            weight = set.weightKg?.let(::weightText).orEmpty(),
+            repetitions = set.repetitions.toString(),
+            exerciseId = set.exerciseId,
+            isWarmup = set.isWarmup,
+            actionPosition = set.actionPosition,
+            completedAtMillis = set.completedAtMillis,
+        )
+    }
+}
 
 private val setDraftSaver = listSaver<List<SetDraft>, String>(
     save = { rows ->
-        rows.flatMap { set -> listOf(set.fieldId.toString(), set.exercise, set.weight, set.repetitions) }
+        listOf("v3") + rows.flatMap { set ->
+            listOf(
+                set.fieldId.toString(), set.exercise, set.weight, set.repetitions,
+                set.exerciseId.orEmpty(), set.isWarmup.toString(), set.actionPosition?.toString().orEmpty(),
+                set.completedAtMillis?.toString().orEmpty(),
+            )
+        }
     },
     restore = { values ->
-        values.chunked(4).map { (fieldId, exercise, weight, repetitions) ->
-            SetDraft(fieldId.toInt(), exercise, weight, repetitions)
+        val (headerSize, rowSize) = when (values.firstOrNull()) {
+            "v3" -> 1 to 8
+            "v2" -> 1 to 7
+            else -> 0 to 4
+        }
+        values.drop(headerSize).chunked(rowSize).mapNotNull { row ->
+            val id = row.firstOrNull()?.toIntOrNull()
+            if (id == null || row.size != rowSize) return@mapNotNull null
+            SetDraft(
+                fieldId = id,
+                exercise = row[1],
+                weight = row[2],
+                repetitions = row[3],
+                exerciseId = row.getOrNull(4)?.ifEmpty { null },
+                isWarmup = row.getOrNull(5).toBoolean(),
+                actionPosition = row.getOrNull(6)?.toIntOrNull(),
+                completedAtMillis = row.getOrNull(7)?.toLongOrNull(),
+            )
+        }
+    },
+)
+
+internal data class EditorAction(val position: Int, val exercise: PlannedExercise)
+
+private val editorActionsSaver = listSaver<List<EditorAction>, String>(
+    save = { actions ->
+        actions.flatMap { (position, exercise) ->
+            listOf(
+                position.toString(), exercise.name, exercise.exerciseId.orEmpty(), exercise.targetSets.toString(),
+                exercise.targetRepetitions.toString(), exercise.targetWeightKg?.toString().orEmpty(),
+            )
+        }
+    },
+    restore = { values ->
+        values.chunked(6).map { row ->
+            EditorAction(
+                row[0].toInt(),
+                PlannedExercise(row[1], row[2].ifEmpty { null }, row[3].toInt(), row[4].toInt(), row[5].toDoubleOrNull()),
+            )
         }
     },
 )
@@ -84,6 +166,7 @@ private val workoutTimerSaver = listSaver<WorkoutTimer, Long>(
     },
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkoutEditor(
     date: LocalDate,
@@ -92,36 +175,156 @@ internal fun WorkoutEditor(
     onClose: () -> Unit,
     clock: () -> Long = SystemClock::elapsedRealtime,
     preferManualTime: Boolean = existing != null || date.isBefore(LocalDate.now()),
+    plan: WorkoutPlan? = null,
+    draft: WorkoutDraft? = null,
+    onDraftChange: suspend (WorkoutDraft) -> Unit = {},
+    onDiscardDraft: suspend () -> Unit = {},
+    wallClock: () -> Long = System::currentTimeMillis,
 ) {
-    var kind by rememberSaveable { mutableStateOf(existing?.kind?.name ?: WorkoutKind.STRENGTH.name) }
-    var title by rememberSaveable { mutableStateOf(existing?.title.orEmpty()) }
-    var manualTime by rememberSaveable { mutableStateOf(preferManualTime) }
+    val initial = existing ?: draft?.entry
+    val initialPlan = draft?.plan ?: plan
+    val recordId = initial?.id ?: 0L
+    val recordPlanId = initial?.planId ?: initialPlan?.id?.takeIf { it > 0L }
+    val keepsDraft = initialPlan != null && existing == null
+    val structured = initialPlan != null || existing?.sets?.any { it.actionPosition != null } == true
+    val context = LocalContext.current.applicationContext
+    val bootCount = remember(context) {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1).takeIf { it >= 0 }
+    }
+    var kind by rememberSaveable { mutableStateOf(initial?.kind?.name ?: WorkoutKind.STRENGTH.name) }
+    var title by rememberSaveable { mutableStateOf(initial?.title ?: initialPlan?.name.orEmpty()) }
+    var manualTime by rememberSaveable {
+        mutableStateOf(
+            if (draft == null) preferManualTime else
+                initial?.durationSeconds != null ||
+                    (preferManualTime && draft.startedAtMillis == null && draft.accumulatedMillis == 0L),
+        )
+    }
     var durationMinutes by rememberSaveable {
-        mutableStateOf(existing?.durationSeconds?.div(60L)?.takeIf { it > 0L }?.toString().orEmpty())
+        mutableStateOf(initial?.durationSeconds?.div(60L)?.takeIf { it > 0L }?.toString().orEmpty())
     }
     var durationSeconds by rememberSaveable {
-        mutableStateOf(existing?.durationSeconds?.rem(60L)?.takeIf { it > 0L }?.toString().orEmpty())
+        mutableStateOf(initial?.durationSeconds?.rem(60L)?.takeIf { it > 0L }?.toString().orEmpty())
     }
-    var timer by rememberSaveable(stateSaver = workoutTimerSaver) { mutableStateOf(WorkoutTimer()) }
-    var notes by rememberSaveable { mutableStateOf(existing?.notes.orEmpty()) }
+    var timer by rememberSaveable(stateSaver = workoutTimerSaver) {
+        val start = draft?.startedAtMillis?.takeIf { bootCount != null && draft.bootCount == bootCount && it <= clock() }
+        mutableStateOf(WorkoutTimer(draft?.accumulatedMillis ?: 0L, start))
+    }
+    var notes by rememberSaveable { mutableStateOf(initial?.notes.orEmpty()) }
     var sets by rememberSaveable(stateSaver = setDraftSaver) {
-        mutableStateOf(existing?.sets.orEmpty().mapIndexed { index, set ->
-            SetDraft(index, set.exercise, set.weightKg?.let(::weightText).orEmpty(), set.repetitions.toString())
-        })
+        mutableStateOf(initial?.sets.orEmpty().mapIndexed { index, set -> SetDraft.fromSet(index, set) })
     }
+    var actions by rememberSaveable(stateSaver = editorActionsSaver) {
+        mutableStateOf(initialPlan?.exercises?.mapIndexed(::EditorAction) ?: initial?.sets.orEmpty()
+            .mapNotNull { set ->
+                set.actionPosition?.let { position -> EditorAction(position, PlannedExercise(set.exercise, set.exerciseId)) }
+            }.distinctBy(EditorAction::position).sortedBy(EditorAction::position))
+    }
+    var activePosition by rememberSaveable {
+        mutableIntStateOf(draft?.entry?.sets?.lastOrNull()?.actionPosition ?: actions.firstOrNull()?.position ?: 0)
+    }
+    var setInDialog by rememberSaveable(stateSaver = setDraftSaver) { mutableStateOf(emptyList<SetDraft>()) }
+    var pickAction by rememberSaveable { mutableStateOf(false) }
     var nextFieldId by rememberSaveable { mutableIntStateOf(sets.size) }
     var saving by remember { mutableStateOf(false) }
+    var closed by remember { mutableStateOf(false) }
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var restReplacement by remember { mutableStateOf<WorkoutEntry?>(null) }
     val scope = rememberCoroutineScope()
+    val draftMutex = remember { Mutex() }
+    val persistDraft by rememberUpdatedState(onDraftChange)
     val selectedKind = WorkoutKind.valueOf(kind)
     val isRest = selectedKind == WorkoutKind.REST
     val isStrength = selectedKind == WorkoutKind.STRENGTH
 
+    fun parseManualDuration(): Long? {
+        if (durationMinutes.isBlank() && durationSeconds.isBlank()) return null
+        val minutes = durationMinutes.trim().ifEmpty { "0" }.toLongOrNull() ?: return null
+        val seconds = durationSeconds.trim().ifEmpty { "0" }.toIntOrNull() ?: return null
+        if (seconds !in 0..59 || minutes !in 0L..((Long.MAX_VALUE - seconds) / 60L)) return null
+        return (minutes * 60L + seconds).takeIf { it > 0L }
+    }
+
+    fun snapshot(): WorkoutDraft? {
+        if (!keepsDraft) return null
+        val snapshotPlan = requireNotNull(initialPlan).copy(exercises = actions.map(EditorAction::exercise))
+        return WorkoutDraft(
+            entry = WorkoutEntry(
+                id = recordId,
+                date = date,
+                kind = selectedKind,
+                title = title.trim().ifEmpty { snapshotPlan.name },
+                durationSeconds = if (manualTime) parseManualDuration() else null,
+                notes = notes,
+                sets = sets.mapNotNull(SetDraft::toWorkoutSet),
+                planId = recordPlanId,
+            ),
+            plan = snapshotPlan,
+            accumulatedMillis = timer.accumulatedMillis,
+            startedAtMillis = timer.startedAtMillis,
+            bootCount = bootCount,
+        )
+    }
+
+    val pendingDraft = snapshot()
+    LaunchedEffect(pendingDraft, saving, closed) {
+        if (pendingDraft == null || saving || closed) return@LaunchedEffect
+        try {
+            draftMutex.withLock {
+                if (!saving && !closed) persistDraft(pendingDraft)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "暂时无法保留训练草稿，可以重试或保存训练记录。"
+        }
+    }
+
     fun closeEditor() {
         if (saving) return
-        if (timer.isRunning || timer.accumulatedMillis > 0L) confirmLeave = true else onClose()
+        if (keepsDraft || timer.isRunning || timer.accumulatedMillis > 0L) confirmLeave = true else onClose()
+    }
+
+    fun keepDraftAndClose() {
+        if (saving) return
+        timer = timer.pause(clock())
+        val savedDraft = snapshot() ?: return
+        saving = true
+        confirmLeave = false
+        scope.launch {
+            try {
+                draftMutex.withLock { persistDraft(savedDraft) }
+                closed = true
+                onClose()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "保留草稿失败，请重试。"
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    fun discardDraft() {
+        if (saving) return
+        saving = true
+        confirmDiscard = false
+        scope.launch {
+            try {
+                draftMutex.withLock { onDiscardDraft() }
+                closed = true
+                onClose()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "删除草稿失败，请重试。"
+            } finally {
+                saving = false
+            }
+        }
     }
 
     fun switchTimeMode() {
@@ -144,8 +347,12 @@ internal fun WorkoutEditor(
         error = null
         scope.launch {
             try {
-                when (onSave(record, replaceRest)) {
-                    SaveWorkoutResult.SAVED -> onClose()
+                val result = draftMutex.withLock { onSave(record, replaceRest) }
+                when (result) {
+                    SaveWorkoutResult.SAVED -> {
+                        closed = true
+                        onClose()
+                    }
                     SaveWorkoutResult.CONFIRM_REPLACE_REST -> restReplacement = record
                     SaveWorkoutResult.REST_CONFLICT -> error = "这一天已有训练记录，无法同时标记为休息。"
                 }
@@ -168,32 +375,29 @@ internal fun WorkoutEditor(
         val enteredDuration = if (!isRest && manualTime &&
             (durationMinutes.isNotBlank() || durationSeconds.isNotBlank())
         ) {
-            val minutes = durationMinutes.trim().ifEmpty { "0" }.toLongOrNull()
-            val seconds = durationSeconds.trim().ifEmpty { "0" }.toIntOrNull()
-            if (minutes == null || seconds == null || seconds !in 0..59 ||
-                minutes !in 0L..((Long.MAX_VALUE - seconds) / 60L) || (minutes == 0L && seconds == 0)
-            ) {
+            val entered = parseManualDuration()
+            if (entered == null) {
                 error = "请填写有效的时长，秒数应为 0 到 59。"
                 return
             }
-            minutes * 60L + seconds
+            entered
         } else {
             null
         }
         val completedSets = mutableListOf<WorkoutSet>()
         if (isStrength) {
             sets.forEachIndexed { index, set ->
-                val exercise = set.exercise.trim()
-                val repetitions = set.repetitions.trim().toIntOrNull()
-                val weight = set.weight.trim().replace(',', '.').toDoubleOrNull()
-                if (exercise.isEmpty() || repetitions == null || repetitions <= 0 ||
-                    (set.weight.isNotBlank() && (weight == null || weight < 0 || !weight.isFinite()))
-                ) {
+                val completed = set.toWorkoutSet()
+                if (completed == null) {
                     error = "第 ${index + 1} 组需要动作名称和有效次数，重量可留空。"
                     return
                 }
-                completedSets += WorkoutSet(exercise, weight, repetitions)
+                completedSets += completed
             }
+        }
+        if (keepsDraft && completedSets.isEmpty()) {
+            error = "请先记录至少一组训练，或返回日历保留草稿。"
+            return
         }
         val savedDuration = if (!isRest && !manualTime) {
             val now = clock()
@@ -204,133 +408,205 @@ internal fun WorkoutEditor(
         }
         submit(
             WorkoutEntry(
-                id = existing?.id ?: 0L,
+                id = recordId,
                 date = date,
                 kind = selectedKind,
                 title = name,
                 durationSeconds = savedDuration,
                 notes = notes.trim(),
                 sets = completedSets,
+                planId = recordPlanId.takeIf { isStrength },
             )
         )
     }
 
     BackHandler(onBack = ::closeEditor)
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = colors.background,
     ) { insets ->
         Column(
             Modifier.fillMaxSize().padding(insets).imePadding(),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp),
             ) {
-                TextButton(enabled = !saving, onClick = ::closeEditor) { Text("返回日历") }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        enabled = !saving,
+                        onClick = ::closeEditor,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("返回日历") }
+                    Text(
+                        readableDate(date),
+                        modifier = Modifier.weight(1f),
+                        style = typography.labelLarge,
+                        color = colors.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                    )
+                }
                 Text(
                     if (existing == null) "记录训练" else "编辑训练",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(readableDate(date), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(
                 Modifier.weight(1f).fillMaxWidth()
-                    .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("记录类型", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WorkoutKind.entries.forEach { type ->
-                        FilterChip(
-                            selected = selectedKind == type,
-                            onClick = {
-                                if (type == WorkoutKind.REST) timer = timer.pause(clock())
-                                kind = type.name
-                                error = null
-                            },
-                            modifier = Modifier.testTag("kind-${type.name}"),
-                            enabled = !saving,
-                            label = { Text(workoutKindName(type)) },
-                        )
+                if (!structured) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("记录类型", style = typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WorkoutKind.entries.forEach { type ->
+                                FilterChip(
+                                    selected = selectedKind == type,
+                                    onClick = {
+                                        if (type == WorkoutKind.REST) timer = timer.pause(clock())
+                                        kind = type.name
+                                        error = null
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("kind-${type.name}"),
+                                    enabled = !saving,
+                                    shape = MaterialTheme.shapes.medium,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.primaryContainer,
+                                        selectedLabelColor = colors.onPrimaryContainer,
+                                    ),
+                                    label = { Text(workoutKindName(type)) },
+                                )
+                            }
+                        }
                     }
                 }
                 if (!isRest) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("训练时长", style = MaterialTheme.typography.titleSmall)
-                        TextButton(
-                            onClick = ::switchTimeMode,
-                            modifier = Modifier.testTag("workout-duration-mode"),
-                            enabled = !saving,
-                        ) { Text(if (manualTime) "使用计时器" else "手动补录") }
-                    }
-                    if (manualTime) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = durationMinutes,
-                                onValueChange = { durationMinutes = it; error = null },
-                                modifier = Modifier.weight(1f).testTag("workout-duration"),
-                                enabled = !saving,
-                                label = { Text("分钟") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            )
-                            OutlinedTextField(
-                                value = durationSeconds,
-                                onValueChange = { durationSeconds = it; error = null },
-                                modifier = Modifier.weight(1f),
-                                enabled = !saving,
-                                label = { Text("秒") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            )
-                        }
-                    } else {
-                        WorkoutTimerPanel(
-                            timer = timer,
-                            clock = clock,
-                            enabled = !saving,
-                            onToggle = {
-                                val now = clock()
-                                timer = if (timer.isRunning) timer.pause(now) else timer.start(now)
-                            },
-                            onReset = { timer = WorkoutTimer() },
-                        )
-                    }
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it; error = null },
                         modifier = Modifier.fillMaxWidth().testTag("workout-title"),
                         enabled = !saving,
-                        label = { Text(if (isStrength) "训练部位" else "有氧项目") },
+                        shape = MaterialTheme.shapes.medium,
+                        label = {
+                            Text(when {
+                                structured -> "训练名称"
+                                isStrength -> "训练部位"
+                                else -> "有氧项目"
+                            })
+                        },
                         placeholder = { Text(if (isStrength) "例如 胸部" else "例如 跑步") },
                         singleLine = true,
                     )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = if (manualTime) colors.surfaceContainerLow else colors.primaryContainer,
+                        contentColor = if (manualTime) colors.onSurface else colors.onPrimaryContainer,
+                        border = if (manualTime) BorderStroke(1.dp, colors.outlineVariant) else null,
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("训练时长", Modifier.weight(1f), style = typography.titleSmall)
+                                TextButton(
+                                    onClick = ::switchTimeMode,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("workout-duration-mode"),
+                                    enabled = !saving,
+                                ) { Text(if (manualTime) "使用计时器" else "手动补录") }
+                            }
+                            if (manualTime) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    OutlinedTextField(
+                                        value = durationMinutes,
+                                        onValueChange = { durationMinutes = it; error = null },
+                                        modifier = Modifier.weight(1f).testTag("workout-duration"),
+                                        enabled = !saving,
+                                        shape = MaterialTheme.shapes.medium,
+                                        label = { Text("分钟") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    )
+                                    OutlinedTextField(
+                                        value = durationSeconds,
+                                        onValueChange = { durationSeconds = it; error = null },
+                                        modifier = Modifier.weight(1f),
+                                        enabled = !saving,
+                                        shape = MaterialTheme.shapes.medium,
+                                        label = { Text("秒") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    )
+                                }
+                            } else {
+                                WorkoutTimerPanel(
+                                    timer = timer,
+                                    clock = clock,
+                                    enabled = !saving,
+                                    onToggle = {
+                                        val now = clock()
+                                        timer = if (timer.isRunning) timer.pause(now) else timer.start(now)
+                                    },
+                                    onReset = { timer = WorkoutTimer() },
+                                )
+                            }
+                        }
+                    }
                 }
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !saving,
-                    label = { Text("备注（可选）") },
-                    minLines = 2,
-                    maxLines = 4,
-                )
-                if (isStrength) {
+                if (isStrength && structured) {
+                    PlannedSetsSection(
+                        date = date,
+                        actions = actions,
+                        activePosition = activePosition,
+                        sets = sets,
+                        enabled = !saving,
+                        showTargets = keepsDraft,
+                        onSelect = { activePosition = it },
+                        onPickAction = { pickAction = true },
+                        onAdd = { action, copy ->
+                            val last = sets.lastOrNull { it.actionPosition == action.position }
+                            val byCopy = last.takeIf { copy }
+                            setInDialog = listOf(
+                                SetDraft(
+                                    fieldId = nextFieldId,
+                                    exercise = action.exercise.name,
+                                    weight = byCopy?.weight ?: action.exercise.targetWeightKg?.let(::weightText).orEmpty(),
+                                    repetitions = byCopy?.repetitions.orEmpty(),
+                                    exerciseId = action.exercise.exerciseId,
+                                    actionPosition = action.position,
+                                    completedAtMillis = wallClock(),
+                                )
+                            )
+                        },
+                        onEdit = { setInDialog = listOf(it) },
+                    )
+                } else if (isStrength) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("实际组次（可选）", style = MaterialTheme.typography.titleSmall)
+                        Text("实际组次（可选）", Modifier.weight(1f), style = typography.titleMedium)
                         TextButton(
+                            modifier = Modifier.heightIn(min = 48.dp),
                             enabled = !saving,
                             onClick = {
-                                sets = sets + SetDraft(nextFieldId, sets.lastOrNull()?.exercise.orEmpty())
+                                sets = sets + SetDraft(
+                                    fieldId = nextFieldId,
+                                    exercise = sets.lastOrNull()?.exercise.orEmpty(),
+                                    completedAtMillis = wallClock(),
+                                )
                                 nextFieldId++
                             },
                         ) { Text("添加一组") }
@@ -339,6 +615,7 @@ internal fun WorkoutEditor(
                         key(draft.fieldId) {
                             SetFields(
                                 index = index,
+                                date = date,
                                 draft = draft,
                                 enabled = !saving,
                                 onChange = { updated ->
@@ -353,25 +630,43 @@ internal fun WorkoutEditor(
                         }
                     }
                 }
-            }
-            HorizontalDivider()
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                error?.let {
-                    Text(
-                        it,
-                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Button(
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    modifier = Modifier.fillMaxWidth(),
                     enabled = !saving,
-                    onClick = ::saveForm,
-                    modifier = Modifier.fillMaxWidth().testTag("save-workout"),
-                ) { Text(if (saving) "正在保存…" else "保存记录") }
+                    shape = MaterialTheme.shapes.medium,
+                    label = { Text("备注（可选）") },
+                    minLines = 2,
+                    maxLines = 4,
+                )
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.surfaceContainerLowest,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    error?.let { message ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                            shape = MaterialTheme.shapes.medium,
+                            color = colors.errorContainer,
+                            contentColor = colors.onErrorContainer,
+                        ) {
+                            Text(message, Modifier.padding(12.dp), style = typography.bodySmall)
+                        }
+                    }
+                    Button(
+                        enabled = !saving,
+                        onClick = ::saveForm,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("save-workout"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) { Text(if (saving) "正在保存…" else "保存记录") }
+                }
             }
         }
     }
@@ -379,10 +674,76 @@ internal fun WorkoutEditor(
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
-            title = { Text("放弃这次记录？") },
-            text = { Text("离开后，这次计时和未保存的内容会清除。") },
-            confirmButton = { TextButton(onClick = onClose) { Text("放弃") } },
+            title = { Text(if (keepsDraft) "返回日历？" else "放弃这次记录？") },
+            text = {
+                if (keepsDraft) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("确认过的组次会保留为草稿，返回时暂停计时。")
+                        TextButton(onClick = {
+                            confirmLeave = false
+                            confirmDiscard = true
+                        }) { Text("放弃本次训练", color = MaterialTheme.colorScheme.error) }
+                    }
+                } else {
+                    Text("离开后，这次计时和未保存的内容会清除。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = if (keepsDraft) ::keepDraftAndClose else onClose) {
+                    Text(if (keepsDraft) "保留草稿并返回" else "放弃")
+                }
+            },
             dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("继续记录") } },
+        )
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("删除本次训练草稿？") },
+            text = { Text(if (recordId == 0L) "草稿中的组次和时长将被清除。" else "已保存的训练记录会保留。") },
+            confirmButton = { TextButton(onClick = ::discardDraft) { Text("删除草稿") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("取消") } },
+        )
+    }
+
+    if (pickAction) {
+        ExercisePickerDialog(
+            onAdd = { chosen ->
+                if (chosen.isNotEmpty()) {
+                    val firstPosition = (actions.lastOrNull()?.position ?: -1) + 1
+                    actions = actions + chosen.mapIndexed { index, item -> EditorAction(firstPosition + index, item) }
+                    activePosition = firstPosition
+                }
+                pickAction = false
+            },
+            onDismiss = { pickAction = false },
+        )
+    }
+
+    setInDialog.singleOrNull()?.let { draftSet ->
+        val previous = sets.firstOrNull { it.fieldId == draftSet.fieldId }
+        PlannedSetDialog(
+            draft = draftSet,
+            onChange = { setInDialog = listOf(it) },
+            onDismiss = { setInDialog = emptyList() },
+            onConfirm = {
+                sets = if (previous == null) {
+                    nextFieldId++
+                    sets + draftSet
+                } else {
+                    sets.map { if (it.fieldId == draftSet.fieldId) draftSet else it }
+                }
+                error = null
+                setInDialog = emptyList()
+            },
+            onRemove = if (previous == null) null else {
+                {
+                    sets = sets.filterNot { it.fieldId == draftSet.fieldId }
+                    error = null
+                    setInDialog = emptyList()
+                }
+            },
         )
     }
 
@@ -402,6 +763,7 @@ internal fun WorkoutEditor(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkoutTimerPanel(
     timer: WorkoutTimer,
@@ -424,89 +786,94 @@ private fun WorkoutTimerPanel(
     }
 
     val hasElapsed = timer.accumulatedMillis > 0L
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stopwatchText(timer.elapsedSeconds(now)),
+            modifier = Modifier.testTag("workout-timer-value"),
+            color = colors.onPrimaryContainer,
+            style = MaterialTheme.typography.displaySmall,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                stopwatchText(timer.elapsedSeconds(now)),
-                modifier = Modifier.testTag("workout-timer-value"),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.headlineLarge,
-                fontFamily = FontFamily.Monospace,
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Button(
+                onClick = onToggle,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("workout-timer-toggle"),
+                enabled = enabled,
+                shape = MaterialTheme.shapes.medium,
             ) {
-                Button(
-                    onClick = onToggle,
-                    modifier = Modifier.testTag("workout-timer-toggle"),
-                    enabled = enabled,
-                ) {
-                    Text(when {
-                        timer.isRunning -> "暂停计时"
-                        hasElapsed -> "继续计时"
-                        else -> "开始计时"
-                    })
-                }
-                if (timer.isRunning || hasElapsed) {
-                    TextButton(onClick = onReset, enabled = enabled) { Text("清零") }
-                }
+                Text(when {
+                    timer.isRunning -> "暂停计时"
+                    hasElapsed -> "继续计时"
+                    else -> "开始计时"
+                })
             }
-            WorkoutTimerNotificationStatus(timer)
+            if (timer.isRunning || hasElapsed) {
+                TextButton(
+                    onClick = onReset,
+                    enabled = enabled,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("清零") }
+            }
         }
+        WorkoutTimerNotificationStatus(timer)
     }
 }
 
 @Composable
 private fun SetFields(
     index: Int,
+    date: LocalDate,
     draft: SetDraft,
     enabled: Boolean,
     onChange: (SetDraft) -> Unit,
     onRemove: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = colors.surfaceContainerLowest,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("第 ${index + 1} 组", style = MaterialTheme.typography.labelLarge)
-                TextButton(enabled = enabled, onClick = onRemove) { Text("移除") }
+                Column(Modifier.weight(1f)) {
+                    Text("第 ${index + 1} 组", style = MaterialTheme.typography.titleSmall)
+                    draft.completedAtMillis?.let { time ->
+                        Text(
+                            "完成于 ${readableSetTime(time, date)}",
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                TextButton(
+                    enabled = enabled,
+                    onClick = onRemove,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("移除") }
             }
             OutlinedTextField(
                 value = draft.exercise,
                 onValueChange = { onChange(draft.copy(exercise = it)) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = enabled,
+                shape = MaterialTheme.shapes.medium,
                 label = { Text("动作") },
                 singleLine = true,
             )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WorkoutWeightPicker(
-                    value = draft.weight,
-                    onValueChange = { onChange(draft.copy(weight = it)) },
-                    modifier = Modifier.weight(1f),
-                    enabled = enabled,
-                )
-                OutlinedTextField(
-                    value = draft.repetitions,
-                    onValueChange = { onChange(draft.copy(repetitions = it)) },
-                    modifier = Modifier.weight(1f),
-                    enabled = enabled,
-                    label = { Text("次数") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-            }
+            WorkoutSetInputs(draft = draft, enabled = enabled, onChange = onChange)
         }
     }
 }

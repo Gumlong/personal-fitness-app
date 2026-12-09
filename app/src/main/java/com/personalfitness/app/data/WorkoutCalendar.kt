@@ -9,6 +9,10 @@ data class WorkoutSet(
     val exercise: String,
     val weightKg: Double?,
     val repetitions: Int,
+    val exerciseId: String? = null,
+    val isWarmup: Boolean = false,
+    val actionPosition: Int? = null,
+    val completedAtMillis: Long? = null,
 )
 
 data class WorkoutEntry(
@@ -19,6 +23,7 @@ data class WorkoutEntry(
     val durationSeconds: Long? = null,
     val notes: String = "",
     val sets: List<WorkoutSet> = emptyList(),
+    val planId: Long? = null,
 )
 
 data class MonthSummary(
