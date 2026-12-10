@@ -18,6 +18,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -346,7 +347,7 @@ private fun HistoryDialog(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun HistoryDateRangeDialog(
     initial: ClosedRange<LocalDate>,
@@ -357,21 +358,14 @@ internal fun HistoryDateRangeDialog(
         initialSelectedStartDateMillis = initial.start.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
         initialSelectedEndDateMillis = initial.endInclusive.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
     )
-    val first = state.selectedStartDateMillis
-    val last = state.selectedEndDateMillis
+    val startDate = state.selectedStartDateMillis?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
+    val endDate = state.selectedEndDateMillis?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
     DatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
             TextButton(
-                onClick = {
-                    if (first != null && last != null) {
-                        onSet(
-                            Instant.ofEpochMilli(first).atOffset(ZoneOffset.UTC).toLocalDate(),
-                            Instant.ofEpochMilli(last).atOffset(ZoneOffset.UTC).toLocalDate(),
-                        )
-                    }
-                },
-                enabled = first != null && last != null,
+                onClick = { if (startDate != null && endDate != null) onSet(startDate, endDate) },
+                enabled = startDate != null && endDate != null,
             ) { Text("确定") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
@@ -380,6 +374,34 @@ internal fun HistoryDateRangeDialog(
             state = state,
             modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
             title = { Text("自定义时间段", Modifier.padding(start = 20.dp, top = 16.dp)) },
+            headline = {
+                Column(
+                    modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (state.displayMode == DisplayMode.Input) {
+                        Text("输入起止日期", style = MaterialTheme.typography.titleSmall)
+                    } else {
+                        for ((label, date) in listOf("开始日期" to startDate, "结束日期" to endDate)) {
+                            FlowRow(
+                                modifier = Modifier.semantics(mergeDescendants = true) {},
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    label,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    date?.toString() ?: "未选择",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
         )
     }
 }
