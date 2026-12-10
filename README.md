@@ -19,6 +19,9 @@
 
 训练、体重、相册和聊天记录保存在设备上。API Key 使用 Android Keystore 管理的密钥加密保存。AI 聊天会向火山方舟发送当前消息及所需的近期对话文字，训练摘要和照片由你选定并确认后发送。照片发送副本会压缩并移除位置等原始元数据。
 
+## 配置 训练动图
+把Exercises Dataset里的 images 和 videos 两个文件夹一起压成 ZIP，再到「动作库 → 导入素材 ZIP」选择它。也可以直接把数据集zip一起压进去，让 App 读取原库的素材署名。
+
 ## 从源码运行
 
 项目使用 Kotlin、Jetpack Compose、Material 3 和 Room。用 Android Studio 打开项目根目录，安装 Android SDK Platform 36 和 Build-Tools 35.0.0，将 Gradle JDK 设为 17 或 21。连接 Android 手机或启动模拟器，在 Android Studio 里运行 `app`。
