@@ -27,12 +27,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -238,6 +240,14 @@ internal fun FitnessProgressScreen(
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    if (editorId != null) {
+                        PlanKindSelector(
+                            selected = editor.kind,
+                            enabled = !busy,
+                            onSelect = { kind -> editor = editor.copy(kind = kind) },
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (editorId == null) {
@@ -323,22 +333,6 @@ internal fun FitnessProgressScreen(
                         contentPadding = PaddingValues(bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("训练类型", style = MaterialTheme.typography.titleSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    planKinds.forEach { kind ->
-                                        FilterChip(
-                                            selected = editor.kind == kind,
-                                            enabled = !busy,
-                                            onClick = { editor = editor.copy(kind = kind) },
-                                            modifier = Modifier.testTag("plan-kind-${kind.name}"),
-                                            label = { Text(workoutKindName(kind)) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
                         item {
                             OutlinedTextField(
                                 value = editor.name,
@@ -451,6 +445,39 @@ internal fun FitnessProgressScreen(
                 TextButton(enabled = !busy, onClick = { deleting = null }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun PlanKindSelector(
+    selected: WorkoutKind,
+    enabled: Boolean,
+    onSelect: (WorkoutKind) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("计划类型", style = MaterialTheme.typography.titleMedium)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("plan-kind-selector")) {
+            planKinds.forEachIndexed { index, kind ->
+                SegmentedButton(
+                    selected = selected == kind,
+                    onClick = { onSelect(kind) },
+                    enabled = enabled,
+                    shape = SegmentedButtonDefaults.itemShape(index, planKinds.size),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = colors.primary,
+                        activeContentColor = colors.onPrimary,
+                        activeBorderColor = colors.primary,
+                        inactiveContainerColor = colors.surface,
+                        inactiveContentColor = colors.onSurface,
+                        inactiveBorderColor = colors.outline,
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("plan-kind-${kind.name}"),
+                    label = { Text(workoutKindName(kind), style = MaterialTheme.typography.labelLarge) },
+                )
+            }
+        }
     }
 }
 

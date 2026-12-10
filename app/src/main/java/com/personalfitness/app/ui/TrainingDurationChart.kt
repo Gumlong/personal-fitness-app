@@ -32,8 +32,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.personalfitness.app.data.TrainingDurationBreakdown
 import com.personalfitness.app.data.TrainingDurationShare
@@ -41,14 +39,12 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
 internal fun TrainingDurationChart(breakdown: TrainingDurationBreakdown) {
     val shares = breakdown.shares
     val colors = MaterialTheme.colorScheme
-    val dark = colors.surface.luminance() < 0.5f
     val totalSeconds = shares.fold(0L) { total, share ->
         total + share.seconds.coerceAtMost(Long.MAX_VALUE - total)
     }
@@ -76,7 +72,9 @@ internal fun TrainingDurationChart(breakdown: TrainingDurationBreakdown) {
                     color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                DurationPie(shares, dark, Modifier.align(Alignment.CenterHorizontally))
+                val palette = if (colors.surface.luminance() < 0.5f) darkPieColors else lightPieColors
+                val sliceColors = List(shares.size) { palette[it % palette.size] }
+                DurationPie(shares, sliceColors, Modifier.align(Alignment.CenterHorizontally))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     shares.forEachIndexed { index, share ->
                         Row(
@@ -84,7 +82,7 @@ internal fun TrainingDurationChart(breakdown: TrainingDurationBreakdown) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val color = durationColor(share.key, dark)
+                            val color = sliceColors[index]
                             Box(
                                 Modifier.size(21.dp).background(color, CircleShape),
                                 contentAlignment = Alignment.Center,
@@ -120,7 +118,11 @@ internal fun TrainingDurationChart(breakdown: TrainingDurationBreakdown) {
 }
 
 @Composable
-private fun DurationPie(shares: List<TrainingDurationShare>, dark: Boolean, modifier: Modifier = Modifier) {
+private fun DurationPie(
+    shares: List<TrainingDurationShare>,
+    sliceColors: List<Color>,
+    modifier: Modifier = Modifier,
+) {
     val total = shares.sumOf { it.seconds.toDouble() }
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelLarge
@@ -131,7 +133,7 @@ private fun DurationPie(shares: List<TrainingDurationShare>, dark: Boolean, modi
             val start = (elapsedSeconds / total * 360).toFloat() - 90f
             elapsedSeconds += slice.seconds
             val sweep = (elapsedSeconds / total * 360).toFloat() - 90f - start
-            val color = durationColor(slice.key, dark)
+            val color = sliceColors[index]
             drawArc(color = color, startAngle = start, sweepAngle = sweep, useCenter = true)
             if (sweep > 0f) {
                 drawDurationLabel(slice, index + 1, start, sweep, color, measurer, labelStyle, timeStyle)
@@ -180,30 +182,13 @@ private fun DrawScope.drawDurationLabel(
     }
 
     if (sweep >= 18f) {
-        val names = listOf(0.96f, 0.74f, 0.58f).map { fraction ->
-            measurer.measure(
-                slice.label,
-                style = labelStyle.copy(textAlign = TextAlign.Center),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                constraints = Constraints(maxWidth = (radius * fraction).roundToInt().coerceAtLeast(1)),
-            )
-        }
+        val title = durationPieTitle(slice.label)
+        val name = measurer.measure(title, style = labelStyle, maxLines = 1, softWrap = false)
         val time = measurer.measure(durationLabel(slice.seconds), style = timeStyle, maxLines = 1, softWrap = false)
-        val (completeNames, shortNames) = names.partition { !it.isLineEllipsized(it.lineCount - 1) }
-        if (completeNames.any { place(it, time) } || completeNames.any { place(it) } ||
-            shortNames.any { place(it, time) } || shortNames.any { place(it) }
-        ) return
+        if (place(name, time) || place(name)) return
 
-        // Keep a readable name on narrower slices before falling back to the matching legend number.
-        val compact = measurer.measure(
-            slice.label,
-            style = timeStyle,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            constraints = Constraints(maxWidth = (radius * 0.52f).roundToInt().coerceAtLeast(1)),
-        )
-        if (place(compact)) return
+        val compactName = measurer.measure(title, style = timeStyle, maxLines = 1, softWrap = false)
+        if (place(compactName)) return
     }
     place(measurer.measure(number.toString(), style = timeStyle, maxLines = 1, softWrap = false))
 }
@@ -231,16 +216,20 @@ private fun labelFits(
     }
 }
 
-private fun durationColor(key: String, dark: Boolean): Color {
-    val hash = key.hashCode().toUInt().toLong()
-    val hue = ((hash * 137 + 218) % 360).toFloat()
-    val alternate = (hash / 360) % 2 == 0L
-    val lightness = if (dark) {
-        if (alternate) 0.73f else 0.67f
-    } else {
-        if (alternate) 0.41f else 0.34f
-    }
-    return Color.hsl(hue, 0.56f, lightness)
+private val lightPieColors = listOf(
+    Color(0xFF2E5BCC), Color(0xFF177D74), Color(0xFF7158B1), Color(0xFFAF5630),
+    Color(0xFF426883), Color(0xFFA44579), Color(0xFF477437), Color(0xFF977000),
+)
+
+private val darkPieColors = listOf(
+    Color(0xFF91AEFC), Color(0xFF60CCB4), Color(0xFFBAA2F2), Color(0xFFF4A173),
+    Color(0xFF92B8D2), Color(0xFFED96C1), Color(0xFF9BC578), Color(0xFFEBC45E),
+)
+
+internal fun durationPieTitle(label: String): String {
+    val characterLimit = 3
+    if (label.codePointCount(0, label.length) <= characterLimit) return label
+    return label.substring(0, label.offsetByCodePoints(0, characterLimit)) + "…"
 }
 
 private fun durationLabel(seconds: Long): String {
