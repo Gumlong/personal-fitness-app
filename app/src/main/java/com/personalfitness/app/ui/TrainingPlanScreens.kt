@@ -509,6 +509,7 @@ private fun PlanExerciseCard(
             }
             Column(Modifier.weight(1f)) {
                 Text(exercise.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                ExerciseMediaLink(exercise.exerciseId, exercise.name)
                 val weight = exercise.targetWeightKg?.let { " · ${weightText(it)} kg" }.orEmpty()
                 Text(
                     "${exercise.targetSets} 组 × ${exercise.targetRepetitions} 次$weight",

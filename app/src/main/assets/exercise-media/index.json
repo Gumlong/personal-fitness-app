@@ -1,0 +1,58 @@
+[
+  {
+    "id": "0025",
+    "preview": "0025.jpg",
+    "animation": "0025.gif",
+    "credit": "Your Move (https://ymove.app/exercise-api) · CC BY-SA 4.0",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Barbell_bench_press_exercise_demonstration.webm",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  {
+    "id": "0032",
+    "preview": "0032.jpg",
+    "animation": "0032.gif",
+    "credit": "FitnessScape · CC BY 3.0",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Deadlift_-_exercise_demonstration_video.webm",
+    "licenseUrl": "https://creativecommons.org/licenses/by/3.0/"
+  },
+  {
+    "id": "0043",
+    "preview": "0043.jpg",
+    "animation": "0043.gif",
+    "credit": "Your Move (https://ymove.app/exercise-api) · CC BY-SA 4.0",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Barbell_back_squat_exercise_demonstration.webm",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  {
+    "id": "0198",
+    "preview": "0198.jpg",
+    "animation": "0198.gif",
+    "credit": "Your Move (https://ymove.app/exercise-api) · CC BY-SA 4.0",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Lat_pulldown_exercise_demonstration.webm",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  {
+    "id": "0585",
+    "preview": "0585.jpg",
+    "animation": "0585.gif",
+    "credit": "Your Move (https://ymove.app/exercise-api) · CC BY-SA 4.0",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Leg_extension_exercise_demonstration.webm",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  {
+    "id": "0652",
+    "preview": "0652.jpg",
+    "animation": "0652.gif",
+    "credit": "Extremistpullup · CC BY-SA 3.0",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Pullup.gif",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0/"
+  },
+  {
+    "id": "0662",
+    "preview": "0662.jpg",
+    "animation": "0662.gif",
+    "credit": "Wensceslao · CC BY-SA 4.0",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Pushups.gif",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+]

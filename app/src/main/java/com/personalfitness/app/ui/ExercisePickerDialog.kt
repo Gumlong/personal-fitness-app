@@ -1,6 +1,9 @@
 package com.personalfitness.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,6 +30,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +46,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,7 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personalfitness.app.data.CatalogExercise
+import com.personalfitness.app.data.ExerciseMedia
 import com.personalfitness.app.data.PlannedExercise
 import com.personalfitness.app.data.catalogBodyName
 import com.personalfitness.app.data.catalogEquipmentName
@@ -65,6 +73,7 @@ import com.personalfitness.app.data.readExerciseCatalog
 import com.personalfitness.app.data.searchCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -93,6 +102,13 @@ internal fun ExerciseSelectionDialog(
             Result.failure(failure)
         }
     }
+    val mediaLibrary = LocalExerciseMediaLibrary.current
+    val exerciseMedia = mediaLibrary?.media?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var mediaMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var mediaImportFailed by rememberSaveable { mutableStateOf(false) }
+    var hasMediaOnly by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf<String?>(null) }
     var equipment by rememberSaveable { mutableStateOf<String?>(null) }
@@ -104,9 +120,31 @@ internal fun ExerciseSelectionDialog(
     val catalog = catalogResult?.getOrNull().orEmpty()
     val indexedCatalog = remember(catalog) { catalog.associateBy { it.id } }
     val detail = detailId?.let(indexedCatalog::get)
+    val pickMediaPack = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && mediaLibrary != null && !importing) {
+            importing = true
+            mediaMessage = null
+            scope.launch {
+                try {
+                    val count = mediaLibrary.importZip(uri, indexedCatalog.keys)
+                    mediaImportFailed = count == 0
+                    mediaMessage = if (count == 0) "没有找到可匹配的动作素材。"
+                    else "已导入 $count 个动作的素材。"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    mediaImportFailed = true
+                    mediaMessage = "导入失败，请检查 ZIP 文件后重试。"
+                } finally {
+                    importing = false
+                }
+            }
+        }
+    }
     val colors = MaterialTheme.colorScheme
-    val matches = remember(catalog, query, body, equipment, target) {
-        catalog.searchCatalog(query, body, equipment, target)
+    val matches = remember(catalog, query, body, equipment, target, hasMediaOnly, exerciseMedia) {
+        val filtered = catalog.searchCatalog(query, body, equipment, target)
+        if (hasMediaOnly) filtered.filter { it.id in exerciseMedia } else filtered
     }
     val bodies = remember(catalog) { catalog.map { it.body }.distinct().sorted() }
     val equipmentOptions = remember(catalog) { catalog.map { it.equipment }.distinct().sorted() }
@@ -178,7 +216,7 @@ internal fun ExerciseSelectionDialog(
                     ) { Text("加入自建动作") }
                 } else if (detailId != null) {
                     if (detail != null) {
-                        ExerciseDetails(detail, Modifier.weight(1f))
+                        ExerciseDetails(detail, exerciseMedia[detail.id], Modifier.weight(1f))
                         Button(
                             onClick = {
                                 addSelection(detail.id)
@@ -255,6 +293,35 @@ internal fun ExerciseSelectionDialog(
                                 }
                             }
                         }
+                        if (mediaLibrary != null && catalogResult?.isSuccess == true) {
+                            item {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    FilterChip(
+                                        selected = hasMediaOnly,
+                                        enabled = exerciseMedia.isNotEmpty() || hasMediaOnly,
+                                        onClick = { hasMediaOnly = !hasMediaOnly },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("exercise-media-filter"),
+                                        label = { Text("有演示") },
+                                    )
+                                    TextButton(
+                                        enabled = !importing,
+                                        onClick = { pickMediaPack.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("exercise-media-import"),
+                                    ) { Text(if (importing) "正在导入…" else "导入素材 ZIP") }
+                                }
+                                mediaMessage?.let {
+                                    Text(
+                                        it,
+                                        color = if (mediaImportFailed) colors.error else colors.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
                         when {
                             catalogResult == null -> item { Text("正在读取动作库…") }
                             catalogResult?.isFailure == true -> item {
@@ -265,6 +332,7 @@ internal fun ExerciseSelectionDialog(
                             else -> items(matches, key = CatalogExercise::id) { item ->
                                 ExerciseResult(
                                     item = item,
+                                    media = exerciseMedia[item.id],
                                     isSelected = item.id in selected,
                                     onDetails = { detailId = item.id },
                                     onToggle = {
@@ -376,6 +444,7 @@ private fun CatalogFilter(
 @Composable
 private fun ExerciseResult(
     item: CatalogExercise,
+    media: ExerciseMedia?,
     isSelected: Boolean,
     onDetails: () -> Unit,
     onToggle: () -> Unit,
@@ -402,6 +471,12 @@ private fun ExerciseResult(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (media != null) {
+                ExerciseMediaThumbnail(
+                    media,
+                    Modifier.size(54.dp).clickable(onClickLabel = "查看动作演示", onClick = onDetails),
+                )
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(item.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -434,7 +509,7 @@ private fun ExerciseResult(
 }
 
 @Composable
-private fun ExerciseDetails(item: CatalogExercise, modifier: Modifier = Modifier) {
+private fun ExerciseDetails(item: CatalogExercise, media: ExerciseMedia?, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Column(
         modifier.verticalScroll(rememberScrollState()),
@@ -456,6 +531,9 @@ private fun ExerciseDetails(item: CatalogExercise, modifier: Modifier = Modifier
                 Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 style = MaterialTheme.typography.labelLarge,
             )
+        }
+        if (media != null) {
+            ExerciseMediaPreview(media, Modifier.fillMaxWidth())
         }
         Text(
             "动作步骤",

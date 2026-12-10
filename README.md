@@ -2,7 +2,7 @@
 
 一个用于记录训练、管理训练计划和追踪身体变化的中文 Android 应用。日历、计划、体重和健身相册可离线使用。需要复盘或分析照片时，可以用自己的火山方舟 API Key 连接豆包。
 
-当前版本 **0.6.2**，支持 **Android 8.0（API 26）及以上**。
+当前版本 **0.7.0**，支持 **Android 8.0（API 26）及以上**。
 
 ## 功能
 
@@ -36,6 +36,12 @@ sh ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
 调试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。连接设备或模拟器后，可用同一 Wrapper 执行 `:app:connectedDebugAndroidTest`。
+
+## 动作演示
+
+在训练计划中点「添加动作」进入动作库，使用「有演示」筛选能查看预览图或动图的动作。从计划编辑和正在记录的训练中，也可打开「动作演示」。版本 0.7.0 内置 7 个动作的预览和 GIF，包括卧推、硬拉、杠铃深蹲、高位下拉、器械腿屈伸、引体向上和俯卧撑。内置和导入的演示都可以离线播放。 [内置媒体署名与许可](app/src/main/assets/exercise-media/LICENSES.md)
+
+在动作库点「导入素材 ZIP」，从手机选择你有权使用的素材包。预览图放在 images 目录，GIF 放在 videos 目录。用现有动作的四位 ID 命名，也支持 ID 后跟连字符和素材标识的文件名。ZIP 可有一层外部包裹目录。导入的素材保存在手机上。
 
 ## 动作库来源
 

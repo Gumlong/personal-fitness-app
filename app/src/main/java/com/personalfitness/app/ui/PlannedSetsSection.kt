@@ -121,6 +121,7 @@ internal fun PlannedSetsSection(
                     )
                 }
             }
+            ExerciseMediaLink(current.exercise.exerciseId, current.exercise.name)
             if (activeSets.isEmpty()) {
                 Text("这个动作还没有组次", color = colors.onSurfaceVariant, style = typography.bodyMedium)
             }

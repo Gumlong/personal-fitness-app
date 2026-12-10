@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personalfitness.app.assistant.AssistantSession
+import com.personalfitness.app.data.ExerciseMediaLibrary
 import com.personalfitness.app.data.ProgressRepository
 import com.personalfitness.app.data.ProgressSnapshot
 import com.personalfitness.app.data.WorkoutDatabase
@@ -40,6 +42,7 @@ import com.personalfitness.app.ui.BodyProgressActions
 import com.personalfitness.app.ui.CalendarPlanActions
 import com.personalfitness.app.ui.FitnessMainPages
 import com.personalfitness.app.ui.FitnessTheme
+import com.personalfitness.app.ui.LocalExerciseMediaLibrary
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -49,6 +52,7 @@ class FitnessApplication : Application() {
     val workouts by lazy { WorkoutRepository(database) }
     internal val progress by lazy { ProgressRepository(this, database) }
     internal val assistant by lazy { AssistantSession(this) }
+    internal val exerciseMedia by lazy { ExerciseMediaLibrary(this) }
 }
 
 class MainActivity : ComponentActivity() {
@@ -62,7 +66,9 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-                            FitnessHome(fitness.workouts, fitness.progress, fitness.assistant)
+                            CompositionLocalProvider(LocalExerciseMediaLibrary provides fitness.exerciseMedia) {
+                                FitnessHome(fitness.workouts, fitness.progress, fitness.assistant)
+                            }
                         }
                     }
                 }
