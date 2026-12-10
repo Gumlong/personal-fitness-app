@@ -59,6 +59,27 @@ class AssistantTrainingSummaryTest {
     }
 
     @Test
+    fun summarizesCardioMetricsWithoutTreatingThemAsStrengthSets() {
+        val entry = WorkoutEntry(
+            date = end,
+            kind = WorkoutKind.CARDIO,
+            title = "爬坡训练",
+            sets = listOf(
+                WorkoutSet("跑步机爬坡", null, 0, inclinePercent = 8.5, paceSecondsPerKm = 390),
+                WorkoutSet("旧跑步记录", 12.5, 8),
+            ),
+        )
+
+        val summary = requireNotNull(buildAssistantTrainingSummary(listOf(entry), emptyList(), range, false))
+
+        assertTrue(summary.contains("有氧：1 次"))
+        assertTrue(summary.contains("跑步机爬坡 · 坡度 8.5% · 配速 6:30 /公里"))
+        assertFalse(summary.contains("旧跑步记录"))
+        assertFalse(summary.contains("12.5 kg"))
+        assertFalse(summary.contains("重量未填 × 0 次"))
+    }
+
+    @Test
     fun includesOnlyOptedInWeightsFromTheInclusiveRange() {
         val entries = listOf(WorkoutEntry(1, start, WorkoutKind.STRENGTH, "训练"))
         val weights = listOf(

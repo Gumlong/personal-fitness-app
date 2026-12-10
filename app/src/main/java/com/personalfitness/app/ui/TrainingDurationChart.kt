@@ -26,11 +26,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.personalfitness.app.data.TrainingDurationBreakdown
 import com.personalfitness.app.data.TrainingDurationShare
@@ -38,6 +41,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
@@ -74,13 +78,24 @@ internal fun TrainingDurationChart(breakdown: TrainingDurationBreakdown) {
                 )
                 DurationPie(shares, dark, Modifier.align(Alignment.CenterHorizontally))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    shares.forEach { share ->
+                    shares.forEachIndexed { index, share ->
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(Modifier.size(10.dp).background(durationColor(share.key, dark), CircleShape))
+                            val color = durationColor(share.key, dark)
+                            Box(
+                                Modifier.size(21.dp).background(color, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    (index + 1).toString(),
+                                    color = durationInk(color),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            }
                             Text(share.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 durationLabel(share.seconds),
@@ -112,14 +127,14 @@ private fun DurationPie(shares: List<TrainingDurationShare>, dark: Boolean, modi
     val timeStyle = MaterialTheme.typography.labelMedium
     Canvas(modifier.widthIn(max = 270.dp).fillMaxWidth().aspectRatio(1f)) {
         var elapsedSeconds = 0.0
-        shares.forEach { slice ->
+        shares.forEachIndexed { index, slice ->
             val start = (elapsedSeconds / total * 360).toFloat() - 90f
             elapsedSeconds += slice.seconds
             val sweep = (elapsedSeconds / total * 360).toFloat() - 90f - start
             val color = durationColor(slice.key, dark)
             drawArc(color = color, startAngle = start, sweepAngle = sweep, useCenter = true)
-            if (sweep >= 35f) {
-                drawDurationLabel(slice, start, sweep, color, measurer, labelStyle, timeStyle)
+            if (sweep > 0f) {
+                drawDurationLabel(slice, index + 1, start, sweep, color, measurer, labelStyle, timeStyle)
             }
         }
     }
@@ -127,6 +142,7 @@ private fun DurationPie(shares: List<TrainingDurationShare>, dark: Boolean, modi
 
 private fun DrawScope.drawDurationLabel(
     slice: TrainingDurationShare,
+    number: Int,
     start: Float,
     sweep: Float,
     color: Color,
@@ -134,28 +150,66 @@ private fun DrawScope.drawDurationLabel(
     labelStyle: TextStyle,
     timeStyle: TextStyle,
 ) {
-    val name = measurer.measure(slice.label, style = labelStyle, maxLines = 1, softWrap = false)
-    val time = measurer.measure(durationLabel(slice.seconds), style = timeStyle, maxLines = 1, softWrap = false)
-    val width = maxOf(name.size.width, time.size.width).toFloat()
-    val height = (name.size.height + time.size.height).toFloat()
     val radius = size.minDimension / 2f
     val middle = (start + sweep / 2f) * PI / 180
     val direction = Offset(cos(middle).toFloat(), sin(middle).toFloat())
-    val anchor = center + direction * if (sweep >= 360f) 0f else radius * 0.60f
-    val margin = 4.dp.toPx()
-    val bounds = Rect(
-        left = anchor.x - width / 2f - margin,
-        top = anchor.y - height / 2f - margin,
-        right = anchor.x + width / 2f + margin,
-        bottom = anchor.y + height / 2f + margin,
-    )
-    if (!labelFits(bounds, center, radius, middle, sweep, direction)) return
+    val anchors = if (sweep >= 359.99f) listOf(center) else {
+        listOf(0.58f, 0.67f, 0.49f, 0.75f, 0.42f).map { center + direction * (radius * it) }
+    }
+    val margin = 3.dp.toPx()
+    val ink = durationInk(color)
 
-    val ink = if (color.luminance() > 0.179f) Color.Black else Color.White
-    val top = anchor.y - height / 2f
-    drawText(name, color = ink, topLeft = Offset(anchor.x - name.size.width / 2f, top))
-    drawText(time, color = ink, topLeft = Offset(anchor.x - time.size.width / 2f, top + name.size.height))
+    fun place(vararg lines: TextLayoutResult): Boolean {
+        val width = lines.maxOf { it.size.width }.toFloat()
+        val height = lines.sumOf { it.size.height }.toFloat()
+        val anchor = anchors.firstOrNull {
+            val bounds = Rect(
+                left = it.x - width / 2f - margin,
+                top = it.y - height / 2f - margin,
+                right = it.x + width / 2f + margin,
+                bottom = it.y + height / 2f + margin,
+            )
+            labelFits(bounds, center, radius, middle, sweep, direction)
+        } ?: return false
+        var top = anchor.y - height / 2f
+        for (line in lines) {
+            drawText(line, color = ink, topLeft = Offset(anchor.x - line.size.width / 2f, top))
+            top += line.size.height
+        }
+        return true
+    }
+
+    if (sweep >= 18f) {
+        val names = listOf(0.96f, 0.74f, 0.58f).map { fraction ->
+            measurer.measure(
+                slice.label,
+                style = labelStyle.copy(textAlign = TextAlign.Center),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                constraints = Constraints(maxWidth = (radius * fraction).roundToInt().coerceAtLeast(1)),
+            )
+        }
+        val time = measurer.measure(durationLabel(slice.seconds), style = timeStyle, maxLines = 1, softWrap = false)
+        val (completeNames, shortNames) = names.partition { !it.isLineEllipsized(it.lineCount - 1) }
+        if (completeNames.any { place(it, time) } || completeNames.any { place(it) } ||
+            shortNames.any { place(it, time) } || shortNames.any { place(it) }
+        ) return
+
+        // Keep a readable name on narrower slices before falling back to the matching legend number.
+        val compact = measurer.measure(
+            slice.label,
+            style = timeStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            constraints = Constraints(maxWidth = (radius * 0.52f).roundToInt().coerceAtLeast(1)),
+        )
+        if (place(compact)) return
+    }
+    place(measurer.measure(number.toString(), style = timeStyle, maxLines = 1, softWrap = false))
 }
+
+private fun durationInk(color: Color): Color =
+    if (color.luminance() > 0.179f) Color.Black else Color.White
 
 private fun labelFits(
     bounds: Rect,
@@ -169,7 +223,7 @@ private fun labelFits(
     return listOf(bounds.topLeft, bounds.topRight, bounds.bottomLeft, bounds.bottomRight).all { corner ->
         val delta = corner - center
         if (delta.getDistance() > radius) return@all false
-        if (sweep >= 360f) return@all true
+        if (sweep >= 359.99f) return@all true
         // For wide slices, keep the label in the forward half-plane to avoid crossing the excluded sector.
         if (sweep > 180f && delta.x * direction.x + delta.y * direction.y <= 0f) return@all false
         val angle = atan2(delta.y.toDouble(), delta.x.toDouble()) - middle

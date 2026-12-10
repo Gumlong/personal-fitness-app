@@ -14,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
+import java.time.YearMonth
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -54,7 +55,7 @@ class WorkoutRepositoryTest {
             createVersionOneDatabase(databaseName)
 
             Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
                 .useDatabase { database ->
                     val repository = WorkoutRepository(database)
@@ -80,7 +81,7 @@ class WorkoutRepositoryTest {
             createVersionTwoDatabase(databaseName)
 
             Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
                 .useDatabase { database ->
                     val repository = WorkoutRepository(database)
@@ -159,7 +160,7 @@ class WorkoutRepositoryTest {
         try {
             createVersionThreeDatabase(databaseName)
             Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
                 .useDatabase { database ->
                     val repository = WorkoutRepository(database)
@@ -220,6 +221,123 @@ class WorkoutRepositoryTest {
             assertEquals(edited, repository.entries.first().single())
             repository.delete(edited.id)
             assertTrue(repository.entries.first().isEmpty())
+        }
+    }
+
+    @Test
+    fun cardioIntervalsPersistThroughRenameAndSameDayContinuationAndCountAsCardio() = runBlocking {
+        Room.inMemoryDatabaseBuilder(context, WorkoutDatabase::class.java).build().useDatabase { database ->
+            val repository = WorkoutRepository(database)
+            val walk = PlannedExercise("跑步机爬坡走", "3666")
+            val template = WorkoutPlan(name = "有氧训练", exercises = listOf(walk, walk), kind = WorkoutKind.CARDIO)
+            val plan = template.copy(id = repository.savePlan(template), exercises = listOf(walk))
+            assertEquals(plan, repository.plans.first().single())
+            val start = repository.startPlan(date, plan)
+            assertEquals(WorkoutKind.CARDIO, start.entry.kind)
+            val incline = WorkoutSet(walk.name, null, 0, walk.exerciseId, inclinePercent = 8.5)
+            val updated = start.copy(entry = start.entry.copy(notes = "第一段", sets = listOf(incline)))
+            repository.saveDraft(updated)
+            val renamed = plan.copy(name = "有氧爬坡")
+            repository.savePlan(renamed)
+            repository.saveDraft(updated) // A running editor may still hold the old plan name.
+            val draft = requireNotNull(repository.draft.first())
+            assertEquals(renamed, draft.plan)
+            assertEquals(renamed.name, draft.entry.title)
+            assertEquals(updated.entry.notes, draft.entry.notes)
+            assertEquals(updated.entry.sets, draft.entry.sets)
+            assertEquals(SaveWorkoutResult.SAVED, repository.finishDraft(draft.entry.copy(durationSeconds = 60)))
+
+            val original = repository.entries.first().single()
+            val continued = repository.startPlan(date, renamed)
+            assertEquals(original.id, continued.entry.id)
+            assertEquals(60_000L, continued.accumulatedMillis)
+            assertEquals(8.5, continued.entry.sets.single().inclinePercent)
+            val paced = incline.copy(inclinePercent = null, paceSecondsPerKm = 385)
+            assertEquals(
+                SaveWorkoutResult.SAVED,
+                repository.finishDraft(continued.entry.copy(sets = continued.entry.sets + paced, durationSeconds = 90)),
+            )
+            val records = repository.entries.first()
+            assertEquals(original.id, records.single().id)
+            assertEquals(385, records.single().sets.last().paceSecondsPerKm)
+            assertEquals(90L, records.single().durationSeconds)
+            assertEquals(MonthSummary(1, 0, 1, 0), monthSummary(records, YearMonth.from(date)))
+        }
+    }
+
+    @Test
+    fun refusesInvalidIntervalsAndDoesNotChangeExistingWorkoutKindWhenPlanKindChanges() = runBlocking {
+        Room.inMemoryDatabaseBuilder(context, WorkoutDatabase::class.java).build().useDatabase { database ->
+            val repository = WorkoutRepository(database)
+            val action = PlannedExercise("跑步", "0685")
+            val template = WorkoutPlan(name = "有氧", exercises = listOf(action), kind = WorkoutKind.CARDIO)
+            val plan = template.copy(id = repository.savePlan(template))
+            val draft = repository.startPlan(date, plan)
+            val valid = WorkoutSet("跑步", null, 0, paceSecondsPerKm = 390)
+            for (invalid in listOf(
+                valid.copy(paceSecondsPerKm = 0),
+                valid.copy(inclinePercent = Double.NaN),
+                valid.copy(inclinePercent = 101.0),
+                valid.copy(weightKg = 5.0),
+                valid.copy(repetitions = 10),
+                valid.copy(paceSecondsPerKm = null, repetitions = 10),
+            )) {
+                val result = runCatching { repository.finishDraft(draft.entry.copy(sets = listOf(invalid))) }
+                assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+                assertEquals(draft, repository.draft.first())
+            }
+            repository.finishDraft(draft.entry.copy(sets = listOf(valid)))
+            val strengthPlan = plan.copy(kind = WorkoutKind.STRENGTH)
+            repository.savePlan(strengthPlan)
+            val continued = repository.startPlan(date, strengthPlan)
+            assertEquals(WorkoutKind.CARDIO, continued.entry.kind)
+            assertEquals(WorkoutKind.CARDIO, continued.plan.kind)
+            assertEquals(390, continued.entry.sets.single().paceSecondsPerKm)
+            repository.deleteDraft()
+            assertEquals(WorkoutKind.STRENGTH, repository.startPlan(date.plusDays(1), strengthPlan).entry.kind)
+        }
+    }
+
+    @Test
+    fun versionFiveCorrectsClearCardioWithoutConvertingLegacySetValues() = runBlocking {
+        val databaseName = "fitness-cardio-upgrade-${UUID.randomUUID()}.db"
+        try {
+            createVersionFiveDatabase(databaseName)
+            Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
+                .addMigrations(MIGRATION_5_6)
+                .build()
+                .useDatabase { database ->
+                    val repository = WorkoutRepository(database)
+                    val plans = repository.plans.first().associateBy(WorkoutPlan::id)
+                    assertEquals(WorkoutKind.CARDIO, plans.getValue(7).kind)
+                    assertEquals(WorkoutKind.CARDIO, plans.getValue(8).kind)
+                    assertEquals(WorkoutKind.STRENGTH, plans.getValue(9).kind)
+                    val records = repository.entries.first().associateBy(WorkoutEntry::id)
+                    val cardio = records.getValue(11)
+                    assertEquals(WorkoutKind.CARDIO, cardio.kind)
+                    assertEquals(WorkoutKind.STRENGTH, records.getValue(12).kind)
+                    assertEquals(date, cardio.date)
+                    assertEquals(150L, cardio.durationSeconds)
+                    assertEquals("保留原有记录", cardio.notes)
+                    val legacy = cardio.sets.single()
+                    assertEquals(8.5, legacy.weightKg)
+                    assertEquals(10, legacy.repetitions)
+                    assertEquals(1001L, legacy.completedAtMillis)
+                    assertNull(legacy.inclinePercent)
+                    assertNull(legacy.paceSecondsPerKm)
+
+                    val draft = requireNotNull(repository.draft.first())
+                    assertEquals(WorkoutKind.CARDIO, draft.plan.kind)
+                    assertEquals(WorkoutKind.CARDIO, draft.entry.kind)
+                    assertEquals(155_000L, draft.accumulatedMillis)
+                    assertEquals(legacy, draft.entry.sets.single())
+                    val interval = WorkoutSet("跑步机爬坡走", null, 0, "3666", inclinePercent = 8.5, paceSecondsPerKm = 395)
+                    repository.finishDraft(draft.entry.copy(sets = draft.entry.sets + interval))
+                    val finished = repository.entries.first().first { it.id == cardio.id }
+                    assertEquals(listOf(legacy, interval), finished.sets)
+                }
+        } finally {
+            context.deleteDatabase(databaseName)
         }
     }
 
@@ -324,6 +442,56 @@ class WorkoutRepositoryTest {
                      "plan":{"id":1,"name":"肩","exercises":[{"name":"侧平举","exerciseId":"raise","targetSets":3,"targetRepetitions":12},
                      {"name":"推肩","exerciseId":"press","targetSets":3,"targetRepetitions":12}]},
                      "accumulatedMillis":5000}""",
+                ),
+            )
+        }
+    }
+
+    private fun createVersionFiveDatabase(name: String) {
+        createVersionThreeDatabase(name)
+        val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(name)
+            .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+                override fun onCreate(db: SupportSQLiteDatabase) = Unit
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    MIGRATION_3_4.migrate(db)
+                    MIGRATION_4_5.migrate(db)
+                }
+            })
+            .build()
+        FrameworkSQLiteOpenHelperFactory().create(config).use { helper ->
+            val db = helper.writableDatabase
+            db.execSQL("DELETE FROM workout_drafts")
+            db.execSQL("DELETE FROM workout_sets")
+            db.execSQL("DELETE FROM workouts")
+            db.execSQL("DELETE FROM workout_plan_exercises")
+            db.execSQL("DELETE FROM workout_plans")
+            db.execSQL("INSERT INTO workout_plans (id,name) VALUES (7,'有氧训练'),(8,'爬坡'),(9,'力量与有氧混合')")
+            db.execSQL(
+                """INSERT INTO workout_plan_exercises (planId,position,name,exerciseId,targetSets,targetRepetitions)
+                    VALUES (7,0,'跑步机爬坡走','3666',3,12),(8,0,'跑步机爬坡',NULL,3,12),
+                    (9,0,'跑步机爬坡走','3666',3,12),(9,1,'杠铃深蹲','0043',3,12)""",
+            )
+            val day = date.toEpochDay()
+            db.execSQL(
+                """INSERT INTO workouts (id,epochDay,kind,title,notes,durationSeconds,planId) VALUES
+                    (11,?,'STRENGTH','有氧训练','保留原有记录',150,7),
+                    (12,?,'STRENGTH','旧力量记录','',250,7)""",
+                arrayOf(day, day + 1),
+            )
+            db.execSQL(
+                """INSERT INTO workout_sets
+                    (workoutId,position,exercise,weightKg,repetitions,exerciseId,actionPosition,completedAtMillis)
+                    VALUES (11,0,'跑步机爬坡走',8.5,10,'3666',0,1001),(12,0,'杠铃深蹲',65,10,'0043',0,1002)""",
+            )
+            db.execSQL(
+                "INSERT INTO workout_drafts (id,payload) VALUES (0,?)",
+                arrayOf(
+                    """{"entry":{"id":11,"planId":7,"date":$day,"kind":"STRENGTH","title":"有氧训练",
+                     "notes":"旧草稿","durationSeconds":150,"sets":[{"exercise":"跑步机爬坡走","weightKg":8.5,
+                     "repetitions":10,"exerciseId":"3666","isWarmup":false,"actionPosition":0,"completedAtMillis":1001}]},
+                     "plan":{"id":7,"name":"有氧训练","exercises":[{"name":"跑步机爬坡走","exerciseId":"3666",
+                     "targetSets":3,"targetRepetitions":12}]},"accumulatedMillis":155000}""",
                 ),
             )
         }

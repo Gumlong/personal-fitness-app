@@ -80,13 +80,22 @@ internal val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+internal val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE workout_plans ADD COLUMN kind TEXT NOT NULL DEFAULT 'STRENGTH'")
+        db.execSQL("ALTER TABLE workout_sets ADD COLUMN inclinePercent REAL")
+        db.execSQL("ALTER TABLE workout_sets ADD COLUMN paceSecondsPerKm INTEGER")
+        migrateLegacyCardioPlans(db)
+    }
+}
+
 @Database(
     entities = [
         WorkoutRow::class, WorkoutSetRow::class, WorkoutPlanRow::class,
         PlannedExerciseRow::class, WorkoutDraftRow::class,
         WeightRecordRow::class, WeightGoalRow::class, FitnessPhotoRow::class,
     ],
-    version = 5,
+    version = 6,
 )
 abstract class WorkoutDatabase : RoomDatabase() {
     abstract fun workoutDao(): WorkoutDao
@@ -97,7 +106,7 @@ abstract class WorkoutDatabase : RoomDatabase() {
             context.applicationContext,
             WorkoutDatabase::class.java,
             "fitness-workouts.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
     }
 }
 
@@ -137,6 +146,8 @@ data class WorkoutSetRow(
     @ColumnInfo(defaultValue = "0") val isWarmup: Boolean = false,
     val actionPosition: Int? = null,
     val completedAtMillis: Long? = null,
+    val inclinePercent: Double? = null,
+    val paceSecondsPerKm: Int? = null,
 )
 
 data class WorkoutWithSets(
@@ -149,6 +160,7 @@ data class WorkoutPlanRow(
     @PrimaryKey(autoGenerate = true) val id: Long,
     val name: String,
     @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    @ColumnInfo(defaultValue = "'STRENGTH'") val kind: String = WorkoutKind.STRENGTH.name,
 )
 
 @Entity(
@@ -196,6 +208,10 @@ interface WorkoutDao {
     @Query("SELECT * FROM workouts WHERE epochDay = :epochDay AND planId = :planId")
     suspend fun plannedWorkoutOn(epochDay: Long, planId: Long): WorkoutWithSets?
 
+    @Transaction
+    @Query("SELECT * FROM workouts WHERE id = :id")
+    suspend fun workoutById(id: Long): WorkoutWithSets?
+
     @Query("SELECT EXISTS(SELECT 1 FROM workouts WHERE id = :id)")
     suspend fun exists(id: Long): Boolean
 
@@ -217,6 +233,10 @@ interface WorkoutDao {
     @Transaction
     @Query("SELECT * FROM workout_plans ORDER BY id")
     fun observePlans(): Flow<List<WorkoutPlanWithExercises>>
+
+    @Transaction
+    @Query("SELECT * FROM workout_plans WHERE id = :id")
+    suspend fun planById(id: Long): WorkoutPlanWithExercises?
 
     @Insert
     suspend fun insertPlan(plan: WorkoutPlanRow): Long

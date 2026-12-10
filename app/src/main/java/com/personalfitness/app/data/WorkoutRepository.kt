@@ -12,31 +12,14 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
 
     val entries: Flow<List<WorkoutEntry>> = dao.observeAll().map { rows -> rows.map(WorkoutWithSets::toEntry) }
 
-    val plans: Flow<List<WorkoutPlan>> = dao.observePlans().map { rows ->
-        rows.map { (plan, exercises) ->
-            WorkoutPlan(
-                id = plan.id,
-                name = plan.name,
-                archived = plan.archived,
-                exercises = exercises.sortedBy { it.position }.map { exercise ->
-                    PlannedExercise(
-                        name = exercise.name,
-                        exerciseId = exercise.exerciseId,
-                        targetSets = exercise.targetSets,
-                        targetRepetitions = exercise.targetRepetitions,
-                        targetWeightKg = exercise.targetWeightKg,
-                    )
-                },
-            )
-        }
-    }
+    val plans: Flow<List<WorkoutPlan>> = dao.observePlans().map { rows -> rows.map(WorkoutPlanWithExercises::toPlan) }
 
     val draft: Flow<WorkoutDraft?> = dao.observeDraft().map { it?.decode() }
 
     suspend fun savePlan(plan: WorkoutPlan): Long {
         validatePlan(plan)
         return database.withTransaction {
-            val row = WorkoutPlanRow(plan.id, plan.name.trim(), plan.archived)
+            val row = WorkoutPlanRow(plan.id, plan.name.trim(), plan.archived, plan.kind.name)
             val id = if (plan.id == 0L) {
                 dao.insertPlan(row)
             } else {
@@ -44,7 +27,7 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                 dao.deletePlannedExercises(plan.id)
                 plan.id
             }
-            dao.insertPlannedExercises(plan.exercises.mapIndexed { position, exercise ->
+            dao.insertPlannedExercises(plan.exercises.distinctPlanExercises().mapIndexed { position, exercise ->
                 PlannedExerciseRow(
                     planId = id,
                     position = position,
@@ -55,6 +38,10 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                     targetWeightKg = exercise.targetWeightKg,
                 )
             })
+            val active = dao.readDraft()?.decode()
+            if (active != null && active.plan.id == id && active.plan.name != row.name) {
+                dao.putDraft(WorkoutDraftRow(payload = active.withPlanName(row.name).encode()))
+            }
             id
         }
     }
@@ -72,13 +59,16 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                 check(activeDraft.entry.date == date && activeDraft.plan.id == plan.id) { "请先处理正在进行的训练。" }
                 return@withTransaction activeDraft
             }
+            val currentPlan = checkNotNull(dao.planById(plan.id)?.toPlan()) { "这份计划已被删除。" }
+            check(!currentPlan.archived) { "这份计划已停用。" }
             val existing = dao.plannedWorkoutOn(date.toEpochDay(), plan.id)?.toEntry()
-            val (draftPlan, sets) = plan.withMatchedActions(existing?.sets.orEmpty())
+            val draftKind = existing?.kind ?: currentPlan.kind
+            val (draftPlan, sets) = currentPlan.copy(kind = draftKind).withMatchedActions(existing?.sets.orEmpty())
             val entry = existing?.copy(
                 sets = sets,
                 durationSeconds = existing.durationSeconds.takeIf { date.isBefore(LocalDate.now()) },
             )
-                ?: WorkoutEntry(date = date, kind = WorkoutKind.STRENGTH, title = plan.name, planId = plan.id)
+                ?: WorkoutEntry(date = date, kind = draftKind, title = currentPlan.name, planId = plan.id)
             WorkoutDraft(entry, draftPlan, accumulatedMillis = existing?.durationSeconds?.toTimerMillis() ?: 0L)
                 .also { dao.putDraft(WorkoutDraftRow(payload = it.encode())) }
         }
@@ -86,17 +76,20 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
 
     suspend fun saveDraft(draft: WorkoutDraft) {
         validatePlan(draft.plan)
-        require(draft.entry.id >= 0L && draft.entry.kind == WorkoutKind.STRENGTH)
+        require(draft.entry.id >= 0L && draft.entry.kind == draft.plan.kind)
         require(draft.entry.planId == null || draft.entry.planId == draft.plan.id)
         require(draft.accumulatedMillis >= 0L && (draft.startedAtMillis == null || draft.startedAtMillis >= 0L))
-        require(draft.entry.sets.all(::isValidSet))
         database.withTransaction {
             val active = dao.readDraft()?.decode()
             check(active == null || (
                 active.entry.id == draft.entry.id && active.entry.date == draft.entry.date &&
-                    active.plan.id == draft.plan.id
+                    active.plan.id == draft.plan.id && active.entry.kind == draft.entry.kind
                 )) { "当前训练草稿已更改。" }
-            dao.putDraft(WorkoutDraftRow(payload = draft.encode()))
+            validateSets(draft.entry, active?.entry?.sets.orEmpty())
+            val updated = if (active != null && draft.plan.name != active.plan.name) {
+                draft.withPlanName(active.plan.name)
+            } else draft
+            dao.putDraft(WorkoutDraftRow(payload = updated.encode()))
         }
     }
 
@@ -105,33 +98,50 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
     }
 
     suspend fun finishDraft(entry: WorkoutEntry, replaceRest: Boolean = false): SaveWorkoutResult {
-        require(entry.id >= 0L && entry.kind == WorkoutKind.STRENGTH)
+        require(entry.id >= 0L && entry.kind != WorkoutKind.REST)
         return database.withTransaction {
             val draft = checkNotNull(dao.readDraft()) { "这场训练的草稿已关闭。" }.decode()
             check(draft.entry.date == entry.date) { "当前训练日期已更改。" }
             check(entry.id == 0L || entry.id == draft.entry.id) { "当前训练记录已更改。" }
+            check(entry.kind == draft.entry.kind) { "当前训练类型已更改。" }
             val planId = draft.plan.id.takeIf { it > 0L }
             check(entry.planId == null || entry.planId == planId) { "当前训练计划已更改。" }
-            val result = save(entry.copy(id = draft.entry.id, planId = planId), replaceRest)
+            val result = saveEntry(
+                entry.copy(id = draft.entry.id, planId = planId),
+                replaceRest,
+                draft.entry.sets,
+            )
             if (result == SaveWorkoutResult.SAVED) dao.deleteDraft()
             result
         }
     }
 
-    suspend fun save(entry: WorkoutEntry, replaceRest: Boolean = false): SaveWorkoutResult {
+    suspend fun save(entry: WorkoutEntry, replaceRest: Boolean = false): SaveWorkoutResult =
+        saveEntry(entry, replaceRest)
+
+    private suspend fun saveEntry(
+        entry: WorkoutEntry,
+        replaceRest: Boolean,
+        draftSets: List<WorkoutSet>? = null,
+    ): SaveWorkoutResult {
         require(entry.id >= 0)
         require(entry.kind == WorkoutKind.REST || entry.title.isNotBlank())
         require(entry.durationSeconds == null || entry.durationSeconds > 0)
-        require(entry.kind == WorkoutKind.STRENGTH || entry.sets.isEmpty())
-        require(entry.planId == null || (entry.planId > 0L && entry.kind == WorkoutKind.STRENGTH))
-        require(entry.sets.all(::isValidSet))
+        require(entry.planId == null || (entry.planId > 0L && entry.kind != WorkoutKind.REST))
 
         return database.withTransaction {
             check(entry.id == 0L || dao.exists(entry.id)) { "这条记录已被删除。" }
+            val previousSets = if (entry.kind == WorkoutKind.CARDIO && entry.sets.any { !it.isCardioInterval }) {
+                draftSets ?: dao.workoutById(entry.id)?.toEntry()?.sets.orEmpty()
+            } else emptyList()
+            validateSets(entry, previousSets)
 
             val day = entry.date.toEpochDay()
             val sameDay = dao.entriesOn(day)
             val otherEntries = sameDay.filter { it.id != entry.id }
+            check(entry.planId == null || otherEntries.none { it.planId == entry.planId }) {
+                "当天已有这份计划的训练记录，请继续原记录。"
+            }
             val otherRest = otherEntries.firstOrNull { it.kind == WorkoutKind.REST.name }
             val targetId = if (entry.kind == WorkoutKind.REST) {
                 if (otherEntries.any { it.kind != WorkoutKind.REST.name }) {
@@ -178,6 +188,8 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                         isWarmup = set.isWarmup,
                         actionPosition = set.actionPosition,
                         completedAtMillis = set.completedAtMillis,
+                        inclinePercent = set.inclinePercent,
+                        paceSecondsPerKm = set.paceSecondsPerKm,
                     )
                 })
             }
@@ -210,23 +222,75 @@ private fun WorkoutWithSets.toEntry(): WorkoutEntry = WorkoutEntry(
             isWarmup = set.isWarmup,
             actionPosition = set.actionPosition,
             completedAtMillis = set.completedAtMillis,
+            inclinePercent = set.inclinePercent,
+            paceSecondsPerKm = set.paceSecondsPerKm,
         )
     },
     planId = workout.planId,
 )
 
+private fun WorkoutPlanWithExercises.toPlan(): WorkoutPlan = WorkoutPlan(
+    id = plan.id,
+    name = plan.name,
+    archived = plan.archived,
+    kind = WorkoutKind.valueOf(plan.kind),
+    exercises = exercises.sortedBy(PlannedExerciseRow::position).map { exercise ->
+        PlannedExercise(
+            name = exercise.name,
+            exerciseId = exercise.exerciseId,
+            targetSets = exercise.targetSets,
+            targetRepetitions = exercise.targetRepetitions,
+            targetWeightKg = exercise.targetWeightKg,
+        )
+    },
+)
+
+private fun WorkoutDraft.withPlanName(name: String): WorkoutDraft {
+    val displayTitle = if (entry.title.trim() == plan.name.trim()) name else entry.title
+    return copy(entry = entry.copy(title = displayTitle), plan = plan.copy(name = name))
+}
+
 private fun validatePlan(plan: WorkoutPlan) {
     require(plan.id >= 0 && plan.name.isNotBlank() && plan.exercises.isNotEmpty())
+    require(plan.kind != WorkoutKind.REST)
     require(plan.exercises.all { exercise ->
         exercise.name.isNotBlank() && exercise.targetSets > 0 && exercise.targetRepetitions > 0 &&
             validWeight(exercise.targetWeightKg)
     })
 }
 
-private fun isValidSet(set: WorkoutSet): Boolean =
-    set.exercise.isNotBlank() && set.repetitions > 0 && validWeight(set.weightKg) &&
-        (set.actionPosition == null || set.actionPosition >= 0) &&
-        (set.completedAtMillis == null || set.completedAtMillis >= 0L)
+private fun validateSets(entry: WorkoutEntry, previous: List<WorkoutSet>) {
+    require(entry.sets.all(::isValidSet))
+    when (entry.kind) {
+        WorkoutKind.REST -> require(entry.sets.isEmpty())
+        WorkoutKind.STRENGTH -> require(entry.sets.none(WorkoutSet::isCardioInterval))
+        WorkoutKind.CARDIO -> {
+            // Older cardio plans stored working-set fields. Keep those exact readings when
+            // resuming or editing an existing record without interpreting them as measurements.
+            val legacyCounts = previous.legacySetCounts()
+            require(entry.sets.legacySetCounts().all { (set, count) ->
+                count <= legacyCounts.getOrDefault(set, 0)
+            })
+        }
+    }
+}
+
+private fun List<WorkoutSet>.legacySetCounts(): Map<WorkoutSet, Int> =
+    asSequence().filterNot(WorkoutSet::isCardioInterval)
+        .groupingBy { it.copy(exercise = it.exercise.trim(), actionPosition = null) }.eachCount()
+
+private fun isValidSet(set: WorkoutSet): Boolean {
+    if (set.exercise.isBlank() || (set.actionPosition ?: 0) < 0 ||
+        (set.completedAtMillis ?: 0L) < 0L
+    ) return false
+    return if (set.isCardioInterval) {
+        set.repetitions == 0 && set.weightKg == null &&
+            (set.inclinePercent?.let { it.isFinite() && it in 0.0..100.0 } ?: true) &&
+            (set.paceSecondsPerKm?.let { it > 0 } ?: true)
+    } else {
+        set.repetitions > 0 && validWeight(set.weightKg)
+    }
+}
 
 private fun validWeight(weightKg: Double?): Boolean =
     weightKg == null || weightKg.isFinite() && weightKg >= 0

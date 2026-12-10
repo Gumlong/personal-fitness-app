@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -19,6 +20,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,8 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.personalfitness.app.data.cardioIntervalMetrics
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -55,10 +59,11 @@ internal fun PlannedSetsSection(
     onPickAction: () -> Unit,
     onAdd: (EditorAction, Boolean) -> Unit,
     onEdit: (SetDraft) -> Unit,
+    cardioWorkout: Boolean = false,
 ) {
     val current = actions.firstOrNull { it.position == activePosition }
     val activeSets = sets.filter { it.actionPosition == activePosition }
-    val countedSets = sets.count { !it.isWarmup }
+    val countedSets = sets.count { !it.isWarmup && it.isCardioInterval == cardioWorkout }
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val shapes = MaterialTheme.shapes
@@ -69,7 +74,11 @@ internal fun PlannedSetsSection(
     ) {
         Column(Modifier.weight(1f)) {
             Text("训练动作", style = typography.titleMedium)
-            Text("已记 $countedSets 组", color = colors.onSurfaceVariant, style = typography.labelMedium)
+            Text(
+                if (cardioWorkout) "已记 $countedSets 段" else "已记 $countedSets 组",
+                color = colors.onSurfaceVariant,
+                style = typography.labelMedium,
+            )
         }
         OutlinedButton(
             enabled = enabled,
@@ -115,7 +124,8 @@ internal fun PlannedSetsSection(
                 if (showTargets) {
                     val targetWeight = current.exercise.targetWeightKg?.let { " · ${weightText(it)} kg" }.orEmpty()
                     Text(
-                        "计划 ${current.exercise.targetSets} 组 × ${current.exercise.targetRepetitions} 次$targetWeight",
+                        if (cardioWorkout) "计划 ${current.exercise.targetSets} 段"
+                        else "计划 ${current.exercise.targetSets} 组 × ${current.exercise.targetRepetitions} 次$targetWeight",
                         color = colors.onSurfaceVariant,
                         style = typography.bodySmall,
                     )
@@ -123,10 +133,14 @@ internal fun PlannedSetsSection(
             }
             ExerciseMediaLink(current.exercise.exerciseId, current.exercise.name)
             if (activeSets.isEmpty()) {
-                Text("这个动作还没有组次", color = colors.onSurfaceVariant, style = typography.bodyMedium)
+                Text(
+                    if (cardioWorkout) "这个动作还没有分段记录" else "这个动作还没有组次",
+                    color = colors.onSurfaceVariant,
+                    style = typography.bodyMedium,
+                )
             }
             activeSets.forEachIndexed { index, set ->
-                CompletedSetRow(index, set, date, enabled) { onEdit(set) }
+                CompletedSetRow(index, set, date, enabled, cardioAction = cardioWorkout) { onEdit(set) }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -134,13 +148,13 @@ internal fun PlannedSetsSection(
                     onClick = { onAdd(current, false) },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("plan-add-set"),
                     shape = shapes.medium,
-                ) { Text("记录一组") }
-                if (activeSets.isNotEmpty()) {
+                ) { Text(if (cardioWorkout) "记录一段" else "记录一组") }
+                if (activeSets.any { it.isCardioInterval == cardioWorkout }) {
                     TextButton(
                         enabled = enabled,
                         onClick = { onAdd(current, true) },
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("复制上一组") }
+                    ) { Text(if (cardioWorkout) "复制上一段" else "复制上一组") }
                 }
                 if (next != null) {
                     TextButton(
@@ -155,16 +169,24 @@ internal fun PlannedSetsSection(
 }
 
 @Composable
-private fun CompletedSetRow(
+internal fun CompletedSetRow(
     index: Int,
     set: SetDraft,
     date: LocalDate,
     enabled: Boolean,
+    cardioAction: Boolean,
+    showExercise: Boolean = false,
     onEdit: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val weight = set.weight.takeIf(String::isNotBlank)?.let { "$it kg" } ?: "未记重量"
+    val measurements = if (set.isCardioInterval) set.toWorkoutSet()?.let(::cardioIntervalMetrics).orEmpty()
+    else legacySetMetrics(set)
+    val label = when {
+        set.isCardioInterval -> "第 ${index + 1} 段"
+        cardioAction -> "旧版第 ${index + 1} 组"
+        else -> "第 ${index + 1} 组"
+    }
     val exclusion = if (set.isWarmup) " · 不计入统计" else ""
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -177,9 +199,10 @@ private fun CompletedSetRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("第 ${index + 1} 组$exclusion", color = colors.onSurfaceVariant, style = typography.labelMedium)
+                if (showExercise) Text(set.exercise, style = typography.titleSmall)
+                Text(label + exclusion, color = colors.onSurfaceVariant, style = typography.labelMedium)
                 Text(
-                    "$weight · ${set.repetitions} 次",
+                    measurements,
                     style = typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 )
                 set.completedAtMillis?.let { time ->
@@ -206,6 +229,7 @@ internal fun PlannedSetDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     onRemove: (() -> Unit)?,
+    legacySet: SetDraft? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -217,9 +241,27 @@ internal fun PlannedSetDialog(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                WorkoutSetInputs(draft = draft, enabled = true, onChange = onChange)
+                if (draft.isCardioInterval) {
+                    legacySet?.let {
+                        Text(
+                            "旧版组次 ${legacySetMetrics(it)}。确认分段后将保存坡度或配速。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    CardioSetInputs(draft, onChange)
+                } else {
+                    WorkoutSetInputs(draft = draft, enabled = true, onChange = onChange)
+                }
                 onRemove?.let {
-                    TextButton(onClick = it) { Text("移除这一组", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = it) {
+                        val label = when {
+                            legacySet != null -> "移除旧版组次"
+                            draft.isCardioInterval -> "移除这一段"
+                            else -> "移除这一组"
+                        }
+                        Text(label, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         },
@@ -229,8 +271,45 @@ internal fun PlannedSetDialog(
                 onClick = onConfirm,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("plan-confirm-set"),
                 shape = MaterialTheme.shapes.medium,
-            ) { Text("确认组次") }
+            ) { Text(if (draft.isCardioInterval) "确认分段" else "确认组次") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+private fun legacySetMetrics(set: SetDraft): String {
+    val weight = set.weight.takeIf(String::isNotBlank)?.let { "$it kg" } ?: "未记重量"
+    return "$weight · ${set.repetitions} 次"
+}
+
+@Composable
+private fun CardioSetInputs(draft: SetDraft, onChange: (SetDraft) -> Unit) {
+    val inclineError = draft.incline.isNotBlank() && draft.parsedIncline == null
+    val paceError = draft.pace.isNotBlank() && draft.parsedPace == null
+    Text(
+        "坡度和配速至少填写一项。",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OutlinedTextField(
+        value = draft.incline,
+        onValueChange = { onChange(draft.copy(incline = it)) },
+        modifier = Modifier.fillMaxWidth().testTag("set-incline"),
+        label = { Text("坡度（%）") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        isError = inclineError,
+        supportingText = if (inclineError) ({ Text("请输入 0 到 100 之间的坡度。") }) else null,
+    )
+    OutlinedTextField(
+        value = draft.pace,
+        onValueChange = { onChange(draft.copy(pace = it)) },
+        modifier = Modifier.fillMaxWidth().testTag("set-pace"),
+        label = { Text("配速（分:秒/公里）") },
+        placeholder = { Text("例如 6:30") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+        isError = paceError,
+        supportingText = if (paceError) ({ Text("请输入有效配速，例如 6:30。") }) else null,
     )
 }

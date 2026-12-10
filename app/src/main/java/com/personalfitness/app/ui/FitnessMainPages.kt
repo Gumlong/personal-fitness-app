@@ -88,7 +88,7 @@ internal fun FitnessMainPages(
                         entries = entries,
                         onSave = onSaveWorkout,
                         onDelete = onDeleteWorkout,
-                        planActions = planActions.copy(plans = planActions.plans.filterNot(WorkoutPlan::archived)),
+                        planActions = planActions,
                         onOpenProgress = { selectedPage = FitnessPage.PROGRESS },
                         onEditingChanged = { editing = it },
                     )

@@ -81,12 +81,48 @@ internal data class SetDraft(
     val isWarmup: Boolean = false,
     val actionPosition: Int? = null,
     val completedAtMillis: Long? = null,
+    val incline: String = "",
+    val pace: String = "",
+    val isCardioInterval: Boolean = false,
 ) {
+    val parsedIncline: Double?
+        get() = incline.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..100.0 }
+
+    val parsedPace: Int?
+        get() {
+            val parts = pace.trim().replace('：', ':').split(':', limit = 3)
+            if (parts.size != 2 || parts[1].length != 2) return null
+            if (parts.any { part -> part.isEmpty() || !part.all(Char::isDigit) }) return null
+            val minutes = parts[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+            val seconds = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+            val total = minutes * 60L + seconds
+            return total.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+        }
+
     fun toWorkoutSet(): WorkoutSet? {
         val name = exercise.trim()
+        if (name.isEmpty()) return null
+        if (isCardioInterval) {
+            val inclinePercent = parsedIncline
+            val paceSecondsPerKm = parsedPace
+            if (incline.isNotBlank() && inclinePercent == null) return null
+            if (pace.isNotBlank() && paceSecondsPerKm == null) return null
+            if (inclinePercent == null && paceSecondsPerKm == null) return null
+            return WorkoutSet(
+                exercise = name,
+                weightKg = null,
+                repetitions = 0,
+                exerciseId = exerciseId,
+                isWarmup = isWarmup,
+                actionPosition = actionPosition,
+                completedAtMillis = completedAtMillis,
+                inclinePercent = inclinePercent,
+                paceSecondsPerKm = paceSecondsPerKm,
+            )
+        }
         val reps = repetitions.trim().toIntOrNull() ?: return null
         val kilos = weight.trim().replace(',', '.').toDoubleOrNull()
-        if (name.isEmpty() || reps <= 0) return null
+        if (reps <= 0) return null
         if (weight.isNotBlank() && (kilos == null || !kilos.isFinite() || kilos < 0)) return null
         return WorkoutSet(name, kilos, reps, exerciseId, isWarmup, actionPosition, completedAtMillis)
     }
@@ -101,22 +137,29 @@ internal data class SetDraft(
             isWarmup = set.isWarmup,
             actionPosition = set.actionPosition,
             completedAtMillis = set.completedAtMillis,
+            incline = set.inclinePercent?.let(::weightText).orEmpty(),
+            pace = set.paceSecondsPerKm?.let { seconds ->
+                "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+            }.orEmpty(),
+            isCardioInterval = set.isCardioInterval,
         )
     }
 }
 
 private val setDraftSaver = listSaver<List<SetDraft>, String>(
     save = { rows ->
-        listOf("v3") + rows.flatMap { set ->
+        listOf("v4") + rows.flatMap { set ->
             listOf(
                 set.fieldId.toString(), set.exercise, set.weight, set.repetitions,
                 set.exerciseId.orEmpty(), set.isWarmup.toString(), set.actionPosition?.toString().orEmpty(),
                 set.completedAtMillis?.toString().orEmpty(),
+                set.incline, set.pace, set.isCardioInterval.toString(),
             )
         }
     },
     restore = { values ->
         val (headerSize, rowSize) = when (values.firstOrNull()) {
+            "v4" -> 1 to 11
             "v3" -> 1 to 8
             "v2" -> 1 to 7
             else -> 0 to 4
@@ -133,6 +176,9 @@ private val setDraftSaver = listSaver<List<SetDraft>, String>(
                 isWarmup = row.getOrNull(5).toBoolean(),
                 actionPosition = row.getOrNull(6)?.toIntOrNull(),
                 completedAtMillis = row.getOrNull(7)?.toLongOrNull(),
+                incline = row.getOrNull(8).orEmpty(),
+                pace = row.getOrNull(9).orEmpty(),
+                isCardioInterval = row.getOrNull(10).toBoolean(),
             )
         }
     },
@@ -191,7 +237,7 @@ internal fun WorkoutEditor(
     val bootCount = remember(context) {
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1).takeIf { it >= 0 }
     }
-    var kind by rememberSaveable { mutableStateOf(initial?.kind?.name ?: WorkoutKind.STRENGTH.name) }
+    var kind by rememberSaveable { mutableStateOf((initial?.kind ?: initialPlan?.kind ?: WorkoutKind.STRENGTH).name) }
     var title by rememberSaveable { mutableStateOf(initial?.title ?: initialPlan?.name.orEmpty()) }
     var manualTime by rememberSaveable {
         mutableStateOf(
@@ -238,6 +284,8 @@ internal fun WorkoutEditor(
     val selectedKind = WorkoutKind.valueOf(kind)
     val isRest = selectedKind == WorkoutKind.REST
     val isStrength = selectedKind == WorkoutKind.STRENGTH
+    val isCardio = selectedKind == WorkoutKind.CARDIO
+    val hasExistingCardioSets = isCardio && initial?.kind == WorkoutKind.CARDIO
 
     fun parseManualDuration(): Long? {
         if (durationMinutes.isBlank() && durationSeconds.isBlank()) return null
@@ -385,18 +433,23 @@ internal fun WorkoutEditor(
             null
         }
         val completedSets = mutableListOf<WorkoutSet>()
-        if (isStrength) {
+        if (isStrength || (isCardio && structured) || hasExistingCardioSets) {
             sets.forEachIndexed { index, set ->
                 val completed = set.toWorkoutSet()
                 if (completed == null) {
-                    error = "第 ${index + 1} 组需要动作名称和有效次数，重量可留空。"
+                    error = if (set.isCardioInterval) {
+                        "第 ${index + 1} 段需要动作名称和有效的坡度或配速。"
+                    } else {
+                        "第 ${index + 1} 组需要动作名称和有效次数，重量可留空。"
+                    }
                     return
                 }
                 completedSets += completed
             }
         }
         if (keepsDraft && completedSets.isEmpty()) {
-            error = "请先记录至少一组训练，或返回日历保留草稿。"
+            error = if (isCardio) "请先记录至少一段有氧训练，或返回日历保留草稿。"
+            else "请先记录至少一组训练，或返回日历保留草稿。"
             return
         }
         val savedDuration = if (!isRest && !manualTime) {
@@ -415,7 +468,7 @@ internal fun WorkoutEditor(
                 durationSeconds = savedDuration,
                 notes = notes.trim(),
                 sets = completedSets,
-                planId = recordPlanId.takeIf { isStrength },
+                planId = recordPlanId.takeIf { !isRest },
             )
         )
     }
@@ -564,7 +617,7 @@ internal fun WorkoutEditor(
                         }
                     }
                 }
-                if (isStrength && structured) {
+                if (!isRest && structured) {
                     PlannedSetsSection(
                         date = date,
                         actions = actions,
@@ -572,24 +625,32 @@ internal fun WorkoutEditor(
                         sets = sets,
                         enabled = !saving,
                         showTargets = keepsDraft,
+                        cardioWorkout = isCardio,
                         onSelect = { activePosition = it },
                         onPickAction = { pickAction = true },
                         onAdd = { action, copy ->
-                            val last = sets.lastOrNull { it.actionPosition == action.position }
-                            val byCopy = last.takeIf { copy }
+                            val byCopy = if (copy) {
+                                sets.lastOrNull { it.actionPosition == action.position && it.isCardioInterval == isCardio }
+                            } else null
                             setInDialog = listOf(
                                 SetDraft(
                                     fieldId = nextFieldId,
                                     exercise = action.exercise.name,
-                                    weight = byCopy?.weight ?: action.exercise.targetWeightKg?.let(::weightText).orEmpty(),
+                                    weight = if (isCardio) "" else
+                                        byCopy?.weight ?: action.exercise.targetWeightKg?.let(::weightText).orEmpty(),
                                     repetitions = byCopy?.repetitions.orEmpty(),
                                     exerciseId = action.exercise.exerciseId,
                                     actionPosition = action.position,
                                     completedAtMillis = wallClock(),
+                                    incline = byCopy?.incline.orEmpty(),
+                                    pace = byCopy?.pace.orEmpty(),
+                                    isCardioInterval = isCardio,
                                 )
                             )
                         },
-                        onEdit = { setInDialog = listOf(it) },
+                        onEdit = { row ->
+                            setInDialog = listOf(row.copy(isCardioInterval = row.isCardioInterval || isCardio))
+                        },
                     )
                 } else if (isStrength) {
                     Row(
@@ -627,6 +688,17 @@ internal fun WorkoutEditor(
                                     error = null
                                 },
                             )
+                        }
+                    }
+                }
+                if (hasExistingCardioSets) {
+                    val ungrouped = sets.filter { it.actionPosition == null }
+                    if (ungrouped.isNotEmpty()) {
+                        Text("已记录的有氧训练", style = typography.titleMedium)
+                        ungrouped.forEachIndexed { index, row ->
+                            CompletedSetRow(index, row, date, enabled = !saving, cardioAction = true, showExercise = true) {
+                                setInDialog = listOf(row.copy(isCardioInterval = true))
+                            }
                         }
                     }
                 }
@@ -678,7 +750,7 @@ internal fun WorkoutEditor(
             text = {
                 if (keepsDraft) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("确认过的组次会保留为草稿，返回时暂停计时。")
+                        Text("确认过的训练记录会保留为草稿，返回时暂停计时。")
                         TextButton(onClick = {
                             confirmLeave = false
                             confirmDiscard = true
@@ -701,7 +773,7 @@ internal fun WorkoutEditor(
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
             title = { Text("删除本次训练草稿？") },
-            text = { Text(if (recordId == 0L) "草稿中的组次和时长将被清除。" else "已保存的训练记录会保留。") },
+            text = { Text(if (recordId == 0L) "草稿中的训练记录和时长将被清除。" else "已保存的训练记录会保留。") },
             confirmButton = { TextButton(onClick = ::discardDraft) { Text("删除草稿") } },
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("取消") } },
         )
@@ -725,6 +797,7 @@ internal fun WorkoutEditor(
         val previous = sets.firstOrNull { it.fieldId == draftSet.fieldId }
         PlannedSetDialog(
             draft = draftSet,
+            legacySet = previous?.takeIf { draftSet.isCardioInterval && !it.isCardioInterval },
             onChange = { setInDialog = listOf(it) },
             onDismiss = { setInDialog = emptyList() },
             onConfirm = {

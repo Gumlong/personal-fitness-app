@@ -13,7 +13,11 @@ data class WorkoutSet(
     val isWarmup: Boolean = false,
     val actionPosition: Int? = null,
     val completedAtMillis: Long? = null,
-)
+    val inclinePercent: Double? = null,
+    val paceSecondsPerKm: Int? = null,
+) {
+    val isCardioInterval: Boolean get() = inclinePercent != null || paceSecondsPerKm != null
+}
 
 data class WorkoutEntry(
     val id: Long = 0,

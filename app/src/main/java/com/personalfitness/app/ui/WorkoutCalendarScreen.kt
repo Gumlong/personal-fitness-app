@@ -73,6 +73,7 @@ import com.personalfitness.app.data.WorkoutKind
 import com.personalfitness.app.data.WorkoutPlan
 import com.personalfitness.app.data.WorkoutSet
 import com.personalfitness.app.data.calendarDays
+import com.personalfitness.app.data.cardioIntervalMetrics
 import com.personalfitness.app.data.monthSummary
 import com.personalfitness.app.data.workingWeightSummaries
 import java.time.LocalDate
@@ -116,7 +117,12 @@ internal fun WorkoutCalendarScreen(
     val scope = rememberCoroutineScope()
     val selectedDate = LocalDate.ofEpochDay(selectedEpochDay)
     val month = YearMonth.from(selectedDate)
-    val byDate = remember(entries) { entries.groupBy(WorkoutEntry::date) }
+    val plans = planActions?.plans.orEmpty()
+    val activePlans = remember(plans) { plans.filterNot(WorkoutPlan::archived) }
+    val planNames = remember(plans) { plans.associate { it.id to it.name } }
+    val byDate = remember(entries, planNames) {
+        entries.map { entry -> entry.withCurrentPlanTitle(planNames) }.groupBy(WorkoutEntry::date)
+    }
     val summary = remember(entries, month) { monthSummary(entries, month) }
     val dayEntries = byDate[selectedDate].orEmpty()
 
@@ -142,12 +148,16 @@ internal fun WorkoutCalendarScreen(
     val editingId = editorId
     SideEffect { onEditingChanged(editingId != null) }
     if (editingId != null) {
-        val existing = entries.firstOrNull { it.id == editingId }
+        val existing = entries.firstOrNull { it.id == editingId }?.withCurrentPlanTitle(planNames)
         val currentPlanId = editorPlanId
         val isPlanned = currentPlanId != null && planActions != null && editingId == 0L
         val activeDraft = (openedDraft ?: planActions?.draft)
             ?.takeIf { isPlanned && it.plan.id == currentPlanId && it.entry.date == selectedDate }
-        val selectedPlan = activeDraft?.plan ?: planActions?.plans?.firstOrNull { it.id == currentPlanId }
+            ?.let { draft ->
+                val name = planNames[draft.plan.id] ?: return@let draft
+                draft.copy(entry = draft.entry.copy(title = name), plan = draft.plan.copy(name = name))
+            }
+        val selectedPlan = activeDraft?.plan ?: plans.firstOrNull { it.id == currentPlanId }
         if (editingId == 0L || existing != null) {
             key(selectedEpochDay, editingId, editorPlanId) {
                 WorkoutEditor(
@@ -277,7 +287,7 @@ internal fun WorkoutCalendarScreen(
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        draft.entry.title.ifBlank { draft.plan.name },
+                                        planNames[draft.plan.id] ?: draft.entry.title.ifBlank { draft.plan.name },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -362,10 +372,10 @@ internal fun WorkoutCalendarScreen(
                     when {
                         draft != null -> {
                             OutlinedButton(onClick = { resumeWorkout(draft) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("继续 ${draft.plan.name}")
+                                Text("继续 ${planNames[draft.plan.id] ?: draft.entry.title.ifBlank { draft.plan.name }}")
                             }
                         }
-                        planActions.plans.isEmpty() -> {
+                        activePlans.isEmpty() -> {
                             Text("创建计划后，可以按动作逐组记录。")
                             TextButton(onClick = {
                                 choosingWorkout = false
@@ -375,7 +385,7 @@ internal fun WorkoutCalendarScreen(
                         else -> {
                             Text("选择训练计划", style = MaterialTheme.typography.titleSmall)
                             LazyColumn(Modifier.heightIn(max = 230.dp)) {
-                                items(planActions.plans, key = WorkoutPlan::id) { plan ->
+                                items(activePlans, key = WorkoutPlan::id) { plan ->
                                     OutlinedButton(
                                         onClick = {
                                             startingPlan = true
@@ -397,7 +407,7 @@ internal fun WorkoutCalendarScreen(
                                     ) {
                                         val recorded = dayEntries.firstOrNull { it.planId == plan.id }
                                         if (recorded == null) {
-                                            Text("${plan.name} · ${plan.exercises.size} 个动作")
+                                            Text("${plan.name} · ${workoutKindName(plan.kind)} · ${plan.exercises.size} 个动作")
                                         } else {
                                             Text("继续记录 ${plan.name}")
                                         }
@@ -695,7 +705,9 @@ private fun RecordCard(entry: WorkoutEntry, onEdit: () -> Unit, onDelete: () -> 
     val colors = MaterialTheme.colorScheme
     val palette = workoutColors(entry.kind)
     var showSetDetails by rememberSaveable { mutableStateOf(false) }
-    val workingSets = remember(entry.sets) { entry.sets.workingWeightSummaries() }
+    val cardio = entry.kind == WorkoutKind.CARDIO
+    val intervals = remember(cardio, entry.sets) { if (cardio) entry.sets.filter(WorkoutSet::isCardioInterval) else emptyList() }
+    val workingSets = remember(cardio, entry.sets) { if (cardio) emptyList() else entry.sets.workingWeightSummaries() }
     OutlinedCard(
         Modifier.fillMaxWidth().testTag("record-${entry.id}"),
         shape = MaterialTheme.shapes.large,
@@ -733,31 +745,46 @@ private fun RecordCard(entry: WorkoutEntry, onEdit: () -> Unit, onDelete: () -> 
                 )
             }
             if (entry.sets.isNotEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().background(colors.surfaceContainerLow, MaterialTheme.shapes.medium)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text("完成 ${workingSets.sumOf { it.sets }} 组", style = MaterialTheme.typography.labelLarge)
-                    workingSets.forEach { summary ->
-                        val weight = summary.weightKg?.let { "${weightText(it)} kg" } ?: "未填重量"
-                        Text(
-                            "${summary.exercise} · $weight · ${summary.sets} 组 · 共 ${summary.repetitions} 次",
-                            color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "'tnum'"),
-                        )
+                if (!cardio || intervals.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().background(colors.surfaceContainerLow, MaterialTheme.shapes.medium)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val completion = if (cardio) "完成 ${intervals.size} 段" else "完成 ${workingSets.sumOf { it.sets }} 组"
+                        Text(completion, style = MaterialTheme.typography.labelLarge)
+                        workingSets.forEach { summary ->
+                            val weight = summary.weightKg?.let { "${weightText(it)} kg" } ?: "未填重量"
+                            Text(
+                                "${summary.exercise} · $weight · ${summary.sets} 组 · 共 ${summary.repetitions} 次",
+                                color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "'tnum'"),
+                            )
+                        }
                     }
                 }
                 TextButton(
                     onClick = { showSetDetails = !showSetDetails },
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                 ) {
-                    Text(if (showSetDetails) "收起组次明细" else "查看组次明细")
+                    val label = when {
+                        !cardio -> "组次明细"
+                        intervals.isNotEmpty() -> "分段明细"
+                        else -> "训练明细"
+                    }
+                    Text((if (showSetDetails) "收起" else "查看") + label)
                 }
                 if (showSetDetails) {
+                    var intervalIndex = 0
                     entry.sets.forEach { set ->
+                        val text = if (cardio && set.isCardioInterval) {
+                            val timestamp = set.completedAtMillis?.let { " · ${readableSetTime(it, entry.date)}" }.orEmpty()
+                            "第 ${++intervalIndex} 段 · ${set.exercise} · ${cardioIntervalMetrics(set)}$timestamp"
+                        } else {
+                            formatSet(set, entry.date)
+                        }
                         Text(
-                            formatSet(set, entry.date),
+                            text,
                             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "'tnum'"),
                         )
                     }
@@ -786,6 +813,11 @@ private fun RecordCard(entry: WorkoutEntry, onEdit: () -> Unit, onDelete: () -> 
             }
         }
     }
+}
+
+private fun WorkoutEntry.withCurrentPlanTitle(planNames: Map<Long, String>): WorkoutEntry {
+    val name = planId?.let(planNames::get)
+    return if (name != null && name != title) copy(title = name) else this
 }
 
 internal fun readableDate(day: LocalDate): String =

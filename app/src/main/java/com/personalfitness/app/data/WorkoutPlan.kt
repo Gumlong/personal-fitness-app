@@ -13,6 +13,7 @@ data class WorkoutPlan(
     val name: String,
     val exercises: List<PlannedExercise>,
     val archived: Boolean = false,
+    val kind: WorkoutKind = WorkoutKind.STRENGTH,
 )
 
 data class WorkoutDraft(
@@ -40,6 +41,12 @@ internal fun WorkoutPlan.withMatchedActions(sets: List<WorkoutSet>): Pair<Workou
 
 internal fun Long.toTimerMillis(): Long = coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
 
+internal fun PlannedExercise.planExerciseKey(): String =
+    exerciseId?.takeIf(String::isNotBlank)?.let { "id:$it" } ?: "name:${name.trim().lowercase()}"
+
+internal fun List<PlannedExercise>.distinctPlanExercises(): List<PlannedExercise> =
+    distinctBy(PlannedExercise::planExerciseKey)
+
 data class WorkingWeightSummary(
     val exercise: String,
     val weightKg: Double?,
@@ -54,7 +61,7 @@ private data class ExerciseWeight(
 )
 
 fun List<WorkoutSet>.workingWeightSummaries(): List<WorkingWeightSummary> =
-    filterNot(WorkoutSet::isWarmup)
+    filter { !it.isWarmup && !it.isCardioInterval }
         .groupBy { set ->
             ExerciseWeight(
                 actionPosition = set.actionPosition,

@@ -4,6 +4,7 @@ import com.personalfitness.app.data.WeightRecord
 import com.personalfitness.app.data.WorkoutEntry
 import com.personalfitness.app.data.WorkoutKind
 import com.personalfitness.app.data.WorkoutSet
+import com.personalfitness.app.data.cardioIntervalMetrics
 import com.personalfitness.app.data.matchesExercise
 import com.personalfitness.app.data.trainingDurationBreakdown
 import com.personalfitness.app.data.trainingHistory
@@ -42,7 +43,8 @@ internal fun buildAssistantTrainingSummary(
             appendWorkoutTotals("合计", workouts)
             appendWorkoutTotals("力量", byKind[WorkoutKind.STRENGTH].orEmpty())
             appendWorkoutTotals("有氧", byKind[WorkoutKind.CARDIO].orEmpty())
-            appendExerciseSamples(workouts)
+            byKind[WorkoutKind.STRENGTH]?.let { appendExerciseSamples(it) }
+            byKind[WorkoutKind.CARDIO]?.let { appendCardioSamples(it) }
         }
         if (includeWeights) appendWeightTrend(measurements)
     }.trimEnd()
@@ -138,6 +140,22 @@ private fun StringBuilder.appendExerciseSession(session: List<ExerciseSet>) {
     val omitted = session.size - variants.values.take(MAX_SET_VARIANTS).sum()
     if (omitted > 0) append(" · 另有 $omitted 组")
     appendLine()
+}
+
+private fun StringBuilder.appendCardioSamples(records: List<WorkoutEntry>) {
+    val sessions = records.filter { record -> record.sets.any(WorkoutSet::isCardioInterval) }
+    if (sessions.isEmpty()) return
+    appendLine()
+    appendLine("最近有氧分段 · 最多 $MAX_SESSIONS 场训练")
+    for (record in sessions.take(MAX_SESSIONS)) {
+        val segments = record.sets.filter(WorkoutSet::isCardioInterval)
+        appendLine(record.date.toString() + " · " + segments.size + " 段")
+        for (segment in segments.take(MAX_SET_VARIANTS)) {
+            val name = segment.exercise.filterNot(Char::isISOControl).take(MAX_EXERCISE_NAME_LENGTH)
+            appendLine("$name · " + cardioIntervalMetrics(segment))
+        }
+        if (segments.size > MAX_SET_VARIANTS) appendLine("另有 " + (segments.size - MAX_SET_VARIANTS) + " 段")
+    }
 }
 
 private fun StringBuilder.appendWeightTrend(records: List<WeightRecord>) {

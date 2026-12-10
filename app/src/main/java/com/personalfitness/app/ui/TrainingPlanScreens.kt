@@ -27,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +54,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.personalfitness.app.data.PlannedExercise
 import com.personalfitness.app.data.WorkoutEntry
+import com.personalfitness.app.data.WorkoutKind
 import com.personalfitness.app.data.WorkoutPlan
+import com.personalfitness.app.data.distinctPlanExercises
+import com.personalfitness.app.data.planExerciseKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -61,7 +65,10 @@ private data class PlanEditorState(
     val id: Long? = null,
     val name: String = "",
     val exercises: List<PlannedExercise> = emptyList(),
+    val kind: WorkoutKind = WorkoutKind.STRENGTH,
 )
+
+private val planKinds = listOf(WorkoutKind.STRENGTH, WorkoutKind.CARDIO)
 
 private val planEditorSaver = listSaver<PlanEditorState, String>(
     save = { state ->
@@ -73,13 +80,17 @@ private val planEditorSaver = listSaver<PlanEditorState, String>(
                 item.targetRepetitions.toString(),
                 item.targetWeightKg?.toString().orEmpty(),
             )
-        }
+        } + state.kind.name
     },
     restore = { values ->
+        // Earlier versions saved the exercise fields without a trailing workout kind.
+        val hasKind = (values.size - 2) % 5 == 1
+        val kind = planKinds.firstOrNull { hasKind && it.name == values.last() } ?: WorkoutKind.STRENGTH
+        val exerciseValues = values.subList(2, values.size - if (hasKind) 1 else 0)
         PlanEditorState(
             id = values[0].toLongOrNull(),
             name = values[1],
-            exercises = values.drop(2).chunked(5).map { item ->
+            exercises = exerciseValues.chunked(5).map { item ->
                 PlannedExercise(
                     name = item[0],
                     exerciseId = item[1].ifEmpty { null },
@@ -87,7 +98,8 @@ private val planEditorSaver = listSaver<PlanEditorState, String>(
                     targetRepetitions = item[3].toInt(),
                     targetWeightKg = item[4].toDoubleOrNull(),
                 )
-            },
+            }.distinctPlanExercises(),
+            kind = kind,
         )
     },
 )
@@ -124,14 +136,44 @@ internal fun FitnessProgressScreen(
     fun updateExercise(index: Int, exercise: PlannedExercise) {
         editor = editor.copy(exercises = editor.exercises.toMutableList().apply { set(index, exercise) })
     }
+    fun openPlan(plan: WorkoutPlan, copy: Boolean) {
+        val exercises = plan.exercises.distinctPlanExercises()
+        editor = PlanEditorState(
+            id = if (copy) 0L else plan.id,
+            name = if (copy) "${plan.name}（副本）" else plan.name,
+            exercises = exercises,
+            kind = plan.kind,
+        )
+        error = if (exercises.size < plan.exercises.size) "已合并重复动作，保留首次设置的目标。" else null
+    }
+    fun applySelectedExercises(index: Int, selected: List<PlannedExercise>) {
+        val exercises = editor.exercises
+        error = null
+        if (index < 0) {
+            val combined = (exercises + selected).distinctPlanExercises()
+            if (combined.size < exercises.size + selected.size) error = "已跳过计划中已有的动作。"
+            editor = editor.copy(exercises = combined)
+        } else {
+            val replacement = selected.firstOrNull() ?: return
+            val current = exercises.getOrNull(index) ?: return
+            val identity = replacement.planExerciseKey()
+            when {
+                exercises.withIndex().any { it.index != index && it.value.planExerciseKey() == identity } -> {
+                    error = "该动作已在计划中。"
+                }
+                current.planExerciseKey() != identity -> updateExercise(index, replacement)
+            }
+        }
+    }
     fun moveExercise(index: Int, to: Int) {
         if (to !in editor.exercises.indices) return
         val updated = editor.exercises.toMutableList().apply { add(to, removeAt(index)) }
         editor = editor.copy(exercises = updated)
     }
     fun persistPlan() {
-        if (editorId == null || busy) return
-        val saved = WorkoutPlan(editorId, editor.name.trim(), editor.exercises)
+        val id = editor.id ?: return
+        if (busy) return
+        val saved = WorkoutPlan(id, editor.name.trim(), editor.exercises, kind = editor.kind)
         if (saved.name.isEmpty() || saved.exercises.isEmpty()) {
             error = "请填写计划名称并添加至少一个动作。"
             return
@@ -268,14 +310,8 @@ internal fun FitnessProgressScreen(
                             TrainingPlanCard(
                                 plan = plan,
                                 enabled = !busy,
-                                onEdit = {
-                                    editor = PlanEditorState(plan.id, plan.name, plan.exercises)
-                                    error = null
-                                },
-                                onCopy = {
-                                    editor = PlanEditorState(0L, "${plan.name}（副本）", plan.exercises)
-                                    error = null
-                                },
+                                onEdit = { openPlan(plan, copy = false) },
+                                onCopy = { openPlan(plan, copy = true) },
                                 onArchive = { setArchived(plan) },
                                 onDelete = { deleting = plan.id },
                             )
@@ -287,6 +323,22 @@ internal fun FitnessProgressScreen(
                         contentPadding = PaddingValues(bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("训练类型", style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    planKinds.forEach { kind ->
+                                        FilterChip(
+                                            selected = editor.kind == kind,
+                                            enabled = !busy,
+                                            onClick = { editor = editor.copy(kind = kind) },
+                                            modifier = Modifier.testTag("plan-kind-${kind.name}"),
+                                            label = { Text(workoutKindName(kind)) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         item {
                             OutlinedTextField(
                                 value = editor.name,
@@ -322,6 +374,7 @@ internal fun FitnessProgressScreen(
                                 exercise = item,
                                 index = index,
                                 count = editor.exercises.size,
+                                kind = editor.kind,
                                 onTarget = { targetIndex = index },
                                 onReplace = { pickerFor = index },
                                 onMove = { offset -> moveExercise(index, index + offset) },
@@ -350,11 +403,7 @@ internal fun FitnessProgressScreen(
         ExerciseSelectionDialog(
             singleSelection = index >= 0,
             onAdd = { items ->
-                if (index == -1) {
-                    editor = editor.copy(exercises = editor.exercises + items)
-                } else {
-                    items.firstOrNull()?.let { updateExercise(index, it) }
-                }
+                applySelectedExercises(index, items)
                 pickerFor = null
             },
             onDismiss = { pickerFor = null },
@@ -364,6 +413,7 @@ internal fun FitnessProgressScreen(
         editor.exercises.getOrNull(index)?.let { exercise ->
             PlanTargetDialog(
                 exercise = exercise,
+                kind = editor.kind,
                 onDismiss = { targetIndex = null },
                 onSave = { updated ->
                     updateExercise(index, updated)
@@ -424,7 +474,7 @@ private fun TrainingPlanCard(
         Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 8.dp)) {
             Text(plan.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Text(
-                "${plan.exercises.size} 个动作",
+                "${workoutKindName(plan.kind)} · ${plan.exercises.size} 个动作",
                 modifier = Modifier.padding(top = 3.dp),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.primary,
@@ -478,6 +528,7 @@ private fun PlanExerciseCard(
     exercise: PlannedExercise,
     index: Int,
     count: Int,
+    kind: WorkoutKind,
     onTarget: () -> Unit,
     onReplace: () -> Unit,
     onMove: (Int) -> Unit,
@@ -510,12 +561,13 @@ private fun PlanExerciseCard(
             Column(Modifier.weight(1f)) {
                 Text(exercise.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 ExerciseMediaLink(exercise.exerciseId, exercise.name)
-                val weight = exercise.targetWeightKg?.let { " · ${weightText(it)} kg" }.orEmpty()
-                Text(
-                    "${exercise.targetSets} 组 × ${exercise.targetRepetitions} 次$weight",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
+                val goal = if (kind == WorkoutKind.CARDIO) {
+                    "目标 ${exercise.targetSets} 段"
+                } else {
+                    val weight = exercise.targetWeightKg?.let { " · ${weightText(it)} kg" }.orEmpty()
+                    "${exercise.targetSets} 组 × ${exercise.targetRepetitions} 次$weight"
+                }
+                Text(goal, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             TextButton(
                 onClick = onTarget,
@@ -554,6 +606,7 @@ private fun PlanExerciseCard(
 @Composable
 private fun PlanTargetDialog(
     exercise: PlannedExercise,
+    kind: WorkoutKind,
     onDismiss: () -> Unit,
     onSave: (PlannedExercise) -> Unit,
 ) {
@@ -563,6 +616,16 @@ private fun PlanTargetDialog(
     val validSets = sets.trim().toIntOrNull()?.takeIf { it > 0 }
     val validReps = reps.trim().toIntOrNull()?.takeIf { it > 0 }
     val validWeight = weight.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+    val cardio = kind == WorkoutKind.CARDIO
+    val draft = validSets?.let { count ->
+        when {
+            cardio -> exercise.copy(targetSets = count)
+            validReps != null && (weight.isBlank() || validWeight != null) -> {
+                exercise.copy(targetSets = count, targetRepetitions = validReps, targetWeightKg = validWeight)
+            }
+            else -> null
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(exercise.name) },
@@ -577,41 +640,41 @@ private fun PlanTargetDialog(
                         value = sets,
                         onValueChange = { sets = it },
                         modifier = Modifier.weight(1f),
-                        label = { Text("目标组数", maxLines = 1) },
+                        label = { Text(if (cardio) "目标段数" else "目标组数", maxLines = 1) },
                         shape = MaterialTheme.shapes.medium,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
+                    if (!cardio) {
+                        OutlinedTextField(
+                            value = reps,
+                            onValueChange = { reps = it },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("目标次数", maxLines = 1) },
+                            shape = MaterialTheme.shapes.medium,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                    }
+                }
+                if (!cardio) {
                     OutlinedTextField(
-                        value = reps,
-                        onValueChange = { reps = it },
-                        modifier = Modifier.weight(1f),
-                        label = { Text("目标次数", maxLines = 1) },
+                        value = weight,
+                        onValueChange = { weight = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("参考重量 kg") },
                         shape = MaterialTheme.shapes.medium,
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     )
                 }
-                OutlinedTextField(
-                    value = weight,
-                    onValueChange = { weight = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("参考重量 kg") },
-                    shape = MaterialTheme.shapes.medium,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
             }
         },
         confirmButton = {
             Button(
-                enabled = validSets != null && validReps != null && (weight.isBlank() || validWeight != null),
+                enabled = draft != null,
                 shape = MaterialTheme.shapes.medium,
-                onClick = {
-                    if (validSets != null && validReps != null) {
-                        onSave(exercise.copy(targetSets = validSets, targetRepetitions = validReps, targetWeightKg = validWeight))
-                    }
-                },
+                onClick = { draft?.let(onSave) },
             ) { Text("保存目标") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

@@ -532,6 +532,11 @@ private fun ExerciseDetails(item: CatalogExercise, media: ExerciseMedia?, modifi
                 style = MaterialTheme.typography.labelLarge,
             )
         }
+        Text(
+            "动作 ID · " + item.id,
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
         if (media != null) {
             ExerciseMediaPreview(media, Modifier.fillMaxWidth())
         }

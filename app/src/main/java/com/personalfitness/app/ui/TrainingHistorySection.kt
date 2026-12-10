@@ -46,7 +46,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.personalfitness.app.data.TrainingHistoryPeriod
 import com.personalfitness.app.data.WorkoutEntry
+import com.personalfitness.app.data.WorkoutKind
 import com.personalfitness.app.data.WorkoutSet
+import com.personalfitness.app.data.cardioIntervalMetrics
 import com.personalfitness.app.data.dateRange
 import com.personalfitness.app.data.matchesExercise
 import com.personalfitness.app.data.trainingDurationBreakdown
@@ -74,7 +76,9 @@ internal fun TrainingHistorySection(entries: List<WorkoutEntry>, planNames: Map<
     val records = remember(entries, range.start, range.endInclusive) { entries.trainingHistory(range) }
     val durationBreakdown = remember(records, planNames) { records.trainingDurationBreakdown(planNames) }
     val byDay = remember(records) { records.groupBy(WorkoutEntry::date) }
-    val completedSets = remember(records) { records.sumOf { record -> record.sets.count { !it.isWarmup } } }
+    val completedSets = remember(records) {
+        records.filter { it.kind == WorkoutKind.STRENGTH }.sumOf { record -> record.sets.count { !it.isWarmup } }
+    }
     val activeDay = LocalDate.ofEpochDay(selectedDay).coerceIn(range.start, range.endInclusive)
     val visibleRecords = if (period == TrainingHistoryPeriod.WEEK) byDay[activeDay].orEmpty() else records.take(3)
     val selectedRecord = remember(records, recordId) { records.firstOrNull { it.id == recordId } }
@@ -193,7 +197,7 @@ internal fun TrainingHistorySection(entries: List<WorkoutEntry>, planNames: Map<
                     ) {
                         Text(readableDate(item.date), style = MaterialTheme.typography.titleSmall)
                         item.sets.filter { it.matchesExercise(exercise) }.forEachIndexed { index, set ->
-                            HistorySetLine(index, set, item.date)
+                            HistorySetLine(index, set, item.date, item.kind)
                         }
                     }
                 }
@@ -263,7 +267,11 @@ private fun WeekDayStrip(
 
 @Composable
 private fun HistoryRecordCard(entry: WorkoutEntry, onClick: () -> Unit) {
-    val count = entry.sets.count { !it.isWarmup }
+    val countLabel = if (entry.kind == WorkoutKind.CARDIO) {
+        entry.sets.count(WorkoutSet::isCardioInterval).takeIf { it > 0 }?.let { "$it 段" }
+    } else {
+        entry.sets.count { !it.isWarmup }.toString() + " 组"
+    }
     val length = entry.durationSeconds?.let { seconds ->
         if (seconds < 60) "${seconds} 秒" else "${seconds / 60} 分 ${seconds % 60} 秒"
     }
@@ -279,7 +287,7 @@ private fun HistoryRecordCard(entry: WorkoutEntry, onClick: () -> Unit) {
         ) {
             Text(entry.title, style = MaterialTheme.typography.titleSmall)
             Text(
-                listOfNotNull(readableDate(entry.date), workoutKindName(entry.kind), "$count 组", length).joinToString(" · "),
+                listOfNotNull(readableDate(entry.date), workoutKindName(entry.kind), countLabel, length).joinToString(" · "),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -299,13 +307,24 @@ private fun HistoryRecordDetails(entry: WorkoutEntry, onExerciseClick: (Int) -> 
         groups.values.forEach { group ->
             val first = group.first()
             TextButton(onClick = { onExerciseClick(first.index) }) { Text("${first.value.exercise}历史") }
-            group.forEachIndexed { index, (_, set) -> HistorySetLine(index, set, entry.date) }
+            group.forEachIndexed { index, (_, set) -> HistorySetLine(index, set, entry.date, entry.kind) }
         }
     }
 }
 
 @Composable
-private fun HistorySetLine(index: Int, set: WorkoutSet, date: LocalDate) {
+private fun HistorySetLine(index: Int, set: WorkoutSet, date: LocalDate, kind: WorkoutKind) {
+    if (kind == WorkoutKind.CARDIO) {
+        Text(
+            listOfNotNull(
+                "第 " + (index + 1) + " 段",
+                cardioIntervalMetrics(set),
+                set.completedAtMillis?.let { readableSetTime(it, date) },
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        return
+    }
     Text(
         listOfNotNull(
             "第 ${index + 1} 组",
