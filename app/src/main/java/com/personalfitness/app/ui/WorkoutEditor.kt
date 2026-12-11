@@ -63,6 +63,8 @@ import com.personalfitness.app.data.WorkoutEntry
 import com.personalfitness.app.data.WorkoutKind
 import com.personalfitness.app.data.WorkoutPlan
 import com.personalfitness.app.data.WorkoutSet
+import com.personalfitness.app.data.appendingMissingExercises
+import com.personalfitness.app.data.planExerciseKey
 import com.personalfitness.app.timer.WorkoutTimer
 import com.personalfitness.app.timer.stopwatchText
 import java.time.LocalDate
@@ -226,6 +228,7 @@ internal fun WorkoutEditor(
     onDraftChange: suspend (WorkoutDraft) -> Unit = {},
     onDiscardDraft: suspend () -> Unit = {},
     wallClock: () -> Long = System::currentTimeMillis,
+    onAddPlanExercises: (suspend (List<PlannedExercise>) -> Unit)? = null,
 ) {
     val initial = existing ?: draft?.entry
     val initialPlan = draft?.plan ?: plan
@@ -271,6 +274,7 @@ internal fun WorkoutEditor(
     }
     var setInDialog by rememberSaveable(stateSaver = setDraftSaver) { mutableStateOf(emptyList<SetDraft>()) }
     var pickAction by rememberSaveable { mutableStateOf(false) }
+    var actionRetry by remember { mutableStateOf(emptyList<PlannedExercise>()) }
     var nextFieldId by rememberSaveable { mutableIntStateOf(sets.size) }
     var saving by remember { mutableStateOf(false) }
     var closed by remember { mutableStateOf(false) }
@@ -286,6 +290,52 @@ internal fun WorkoutEditor(
     val isStrength = selectedKind == WorkoutKind.STRENGTH
     val isCardio = selectedKind == WorkoutKind.CARDIO
     val hasExistingCardioSets = isCardio && initial?.kind == WorkoutKind.CARDIO
+
+    fun appendActions(exercises: List<PlannedExercise>) {
+        val current = actions.map(EditorAction::exercise)
+        val added = current.appendingMissingExercises(exercises).drop(current.size)
+        if (added.isEmpty()) return
+        val firstPosition = (actions.maxOfOrNull(EditorAction::position) ?: -1) + 1
+        actions = actions + added.mapIndexed { index, exercise -> EditorAction(firstPosition + index, exercise) }
+    }
+
+    LaunchedEffect(initialPlan?.exercises) {
+        appendActions(initialPlan?.exercises.orEmpty())
+    }
+
+    fun addChosenActions(chosen: List<PlannedExercise>) {
+        if (saving) return
+        pickAction = false
+        actionRetry = emptyList()
+        val firstKey = chosen.firstOrNull()?.planExerciseKey() ?: return
+        val updatePlan = onAddPlanExercises
+
+        fun showChosenActions() {
+            appendActions(chosen)
+            actions.firstOrNull { it.exercise.planExerciseKey() == firstKey }?.let { activePosition = it.position }
+        }
+
+        if (updatePlan == null) {
+            showChosenActions()
+            return
+        }
+        saving = true
+        error = null
+        scope.launch {
+            try {
+                draftMutex.withLock {
+                    updatePlan(chosen)
+                    showChosenActions()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                actionRetry = chosen
+            } finally {
+                saving = false
+            }
+        }
+    }
 
     fun parseManualDuration(): Long? {
         if (durationMinutes.isBlank() && durationSeconds.isBlank()) return null
@@ -321,7 +371,7 @@ internal fun WorkoutEditor(
         if (pendingDraft == null || saving || closed) return@LaunchedEffect
         try {
             draftMutex.withLock {
-                if (!saving && !closed) persistDraft(pendingDraft)
+                if (!saving && !closed) snapshot()?.let { persistDraft(it) }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -781,15 +831,18 @@ internal fun WorkoutEditor(
 
     if (pickAction) {
         ExercisePickerDialog(
-            onAdd = { chosen ->
-                if (chosen.isNotEmpty()) {
-                    val firstPosition = (actions.lastOrNull()?.position ?: -1) + 1
-                    actions = actions + chosen.mapIndexed { index, item -> EditorAction(firstPosition + index, item) }
-                    activePosition = firstPosition
-                }
-                pickAction = false
-            },
+            onAdd = ::addChosenActions,
             onDismiss = { pickAction = false },
+        )
+    }
+
+    if (actionRetry.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { actionRetry = emptyList() },
+            title = { Text("未能将动作加入训练计划") },
+            text = { Text("已保留所选动作，可以重试。") },
+            confirmButton = { TextButton(onClick = { addChosenActions(actionRetry) }) { Text("重试") } },
+            dismissButton = { TextButton(onClick = { actionRetry = emptyList() }) { Text("取消") } },
         )
     }
 

@@ -66,6 +66,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personalfitness.app.data.PlannedExercise
 import com.personalfitness.app.data.SaveWorkoutResult
 import com.personalfitness.app.data.WorkoutDraft
 import com.personalfitness.app.data.WorkoutEntry
@@ -75,6 +76,8 @@ import com.personalfitness.app.data.WorkoutSet
 import com.personalfitness.app.data.calendarDays
 import com.personalfitness.app.data.cardioIntervalMetrics
 import com.personalfitness.app.data.monthSummary
+import com.personalfitness.app.data.withCurrentPlan
+import com.personalfitness.app.data.withMatchedActions
 import com.personalfitness.app.data.workingWeightSummaries
 import java.time.LocalDate
 import java.time.YearMonth
@@ -90,6 +93,7 @@ internal data class CalendarPlanActions(
     val saveDraft: suspend (WorkoutDraft) -> Unit,
     val deleteDraft: suspend () -> Unit,
     val finishDraft: suspend (WorkoutEntry, Boolean) -> SaveWorkoutResult,
+    val addPlanExercises: suspend (Long, List<PlannedExercise>) -> Unit = { _, _ -> },
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -151,18 +155,36 @@ internal fun WorkoutCalendarScreen(
         val existing = entries.firstOrNull { it.id == editingId }?.withCurrentPlanTitle(planNames)
         val currentPlanId = editorPlanId
         val isPlanned = currentPlanId != null && planActions != null && editingId == 0L
-        val activeDraft = (openedDraft ?: planActions?.draft)
-            ?.takeIf { isPlanned && it.plan.id == currentPlanId && it.entry.date == selectedDate }
-            ?.let { draft ->
-                val name = planNames[draft.plan.id] ?: return@let draft
-                draft.copy(entry = draft.entry.copy(title = name), plan = draft.plan.copy(name = name))
-            }
-        val selectedPlan = activeDraft?.plan ?: plans.firstOrNull { it.id == currentPlanId }
+        fun isCurrentDraft(draft: WorkoutDraft): Boolean =
+            isPlanned && draft.plan.id == currentPlanId && draft.entry.date == selectedDate
+
+        val startResult = openedDraft?.takeIf(::isCurrentDraft)
+        val observedDraft = planActions?.draft?.takeIf {
+            isCurrentDraft(it) && (startResult == null || startResult.entry.id == it.entry.id)
+        }
+        val draftTemplate = if (isPlanned) plans.firstOrNull { it.id == currentPlanId } else null
+        val activeDraft = (observedDraft ?: startResult)?.let { draft ->
+            draftTemplate?.let { template ->
+                val updated = draft.withCurrentPlan(template)
+                updated.copy(entry = updated.entry.copy(title = template.name))
+            } ?: draft
+        }
+        val completedTemplate = existing?.takeIf { it.date == today }?.planId?.let { planId ->
+            activePlans.firstOrNull { it.id == planId }
+        }
+        val completedEdit = if (existing != null && completedTemplate != null) {
+            completedTemplate.copy(kind = existing.kind).withMatchedActions(existing.sets)
+        } else null
+        val selectedPlan = activeDraft?.plan ?: completedEdit?.first ?: draftTemplate
+        val linkedTemplate = completedTemplate ?: draftTemplate?.takeUnless(WorkoutPlan::archived)
+        val addPlanExercises: (suspend (List<PlannedExercise>) -> Unit)? = linkedTemplate?.let { template ->
+            { exercises -> requireNotNull(planActions).addPlanExercises(template.id, exercises) }
+        }
         if (editingId == 0L || existing != null) {
             key(selectedEpochDay, editingId, editorPlanId) {
                 WorkoutEditor(
                     date = selectedDate,
-                    existing = existing,
+                    existing = if (completedEdit != null) existing?.copy(sets = completedEdit.second) else existing,
                     onSave = if (isPlanned) planActions.finishDraft else onSave,
                     onClose = ::closeEditor,
                     preferManualTime = existing != null || selectedDate.isBefore(today),
@@ -170,6 +192,7 @@ internal fun WorkoutCalendarScreen(
                     draft = activeDraft,
                     onDraftChange = { draft -> planActions?.saveDraft?.invoke(draft) },
                     onDiscardDraft = { planActions?.deleteDraft?.invoke() },
+                    onAddPlanExercises = addPlanExercises,
                 )
             }
         } else {

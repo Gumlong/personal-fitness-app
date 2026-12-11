@@ -27,11 +27,12 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                 dao.deletePlannedExercises(plan.id)
                 plan.id
             }
-            dao.insertPlannedExercises(plan.exercises.distinctPlanExercises().mapIndexed { position, exercise ->
+            val exercises = plan.exercises.distinctPlanExercises().map { it.copy(name = it.name.trim()) }
+            dao.insertPlannedExercises(exercises.mapIndexed { position, exercise ->
                 PlannedExerciseRow(
                     planId = id,
                     position = position,
-                    name = exercise.name.trim(),
+                    name = exercise.name,
                     exerciseId = exercise.exerciseId,
                     targetSets = exercise.targetSets,
                     targetRepetitions = exercise.targetRepetitions,
@@ -39,10 +40,20 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                 )
             })
             val active = dao.readDraft()?.decode()
-            if (active != null && active.plan.id == id && active.plan.name != row.name) {
-                dao.putDraft(WorkoutDraftRow(payload = active.withPlanName(row.name).encode()))
+            if (active != null && active.plan.id == id) {
+                updateDraftPlan(active, plan.copy(name = row.name, exercises = exercises))
             }
             id
+        }
+    }
+
+    suspend fun addPlanExercises(planId: Long, exercises: List<PlannedExercise>) {
+        database.withTransaction {
+            val current = dao.planById(planId)?.toPlan() ?: return@withTransaction
+            if (current.archived) return@withTransaction
+            val updated = current.exercises.appendingMissingExercises(exercises)
+            if (updated == current.exercises) return@withTransaction
+            savePlan(current.copy(exercises = updated))
         }
     }
 
@@ -57,7 +68,8 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
             val activeDraft = dao.readDraft()?.decode()
             if (activeDraft != null) {
                 check(activeDraft.entry.date == date && activeDraft.plan.id == plan.id) { "请先处理正在进行的训练。" }
-                return@withTransaction activeDraft
+                val current = dao.planById(plan.id)?.toPlan()
+                return@withTransaction if (current == null) activeDraft else updateDraftPlan(activeDraft, current)
             }
             val currentPlan = checkNotNull(dao.planById(plan.id)?.toPlan()) { "这份计划已被删除。" }
             check(!currentPlan.archived) { "这份计划已停用。" }
@@ -86,11 +98,17 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                     active.plan.id == draft.plan.id && active.entry.kind == draft.entry.kind
                 )) { "当前训练草稿已更改。" }
             validateSets(draft.entry, active?.entry?.sets.orEmpty())
-            val updated = if (active != null && draft.plan.name != active.plan.name) {
-                draft.withPlanName(active.plan.name)
-            } else draft
+            val retained = active?.let { draft.withCurrentPlan(it.plan) } ?: draft
+            val template = dao.planById(draft.plan.id)?.toPlan()
+            val updated = template?.let(retained::withCurrentPlan) ?: retained
             dao.putDraft(WorkoutDraftRow(payload = updated.encode()))
         }
+    }
+
+    private suspend fun updateDraftPlan(draft: WorkoutDraft, template: WorkoutPlan): WorkoutDraft {
+        val updated = draft.withCurrentPlan(template)
+        if (updated != draft) dao.putDraft(WorkoutDraftRow(payload = updated.encode()))
+        return updated
     }
 
     suspend fun deleteDraft() {
@@ -244,11 +262,6 @@ private fun WorkoutPlanWithExercises.toPlan(): WorkoutPlan = WorkoutPlan(
         )
     },
 )
-
-private fun WorkoutDraft.withPlanName(name: String): WorkoutDraft {
-    val displayTitle = if (entry.title.trim() == plan.name.trim()) name else entry.title
-    return copy(entry = entry.copy(title = displayTitle), plan = plan.copy(name = name))
-}
 
 private fun validatePlan(plan: WorkoutPlan) {
     require(plan.id >= 0 && plan.name.isNotBlank() && plan.exercises.isNotEmpty())

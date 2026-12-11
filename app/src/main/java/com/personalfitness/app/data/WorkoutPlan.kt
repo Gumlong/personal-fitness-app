@@ -27,13 +27,11 @@ data class WorkoutDraft(
 internal fun WorkoutPlan.withMatchedActions(sets: List<WorkoutSet>): Pair<WorkoutPlan, List<WorkoutSet>> {
     val actions = exercises.toMutableList()
     val matchedSets = sets.map { set ->
-        fun matches(action: PlannedExercise): Boolean =
-            if (set.exerciseId != null) action.exerciseId == set.exerciseId
-            else action.exerciseId == null && action.name == set.exercise
-
-        val currentPosition = set.actionPosition?.takeIf { actions.getOrNull(it)?.let(::matches) == true }
-        val position = currentPosition ?: actions.indexOfFirst(::matches).takeIf { it >= 0 }
-            ?: actions.size.also { actions.add(PlannedExercise(set.exercise, set.exerciseId)) }
+        val exercise = PlannedExercise(set.exercise, set.exerciseId)
+        val key = exercise.planExerciseKey()
+        val currentPosition = set.actionPosition?.takeIf { actions.getOrNull(it)?.planExerciseKey() == key }
+        val position = currentPosition ?: actions.indexOfFirst { it.planExerciseKey() == key }.takeIf { it >= 0 }
+            ?: actions.size.also { actions.add(exercise) }
         set.copy(actionPosition = position)
     }
     return copy(exercises = actions) to matchedSets
@@ -46,6 +44,25 @@ internal fun PlannedExercise.planExerciseKey(): String =
 
 internal fun List<PlannedExercise>.distinctPlanExercises(): List<PlannedExercise> =
     distinctBy(PlannedExercise::planExerciseKey)
+
+internal fun List<PlannedExercise>.appendingMissingExercises(
+    additions: List<PlannedExercise>,
+): List<PlannedExercise> {
+    val keys = mapTo(mutableSetOf(), PlannedExercise::planExerciseKey)
+    val missing = additions.filter { keys.add(it.planExerciseKey()) }
+    return if (missing.isEmpty()) this else this + missing
+}
+
+internal fun WorkoutDraft.withCurrentPlan(template: WorkoutPlan): WorkoutDraft {
+    val title = if (entry.title.trim() == plan.name.trim()) template.name else entry.title
+    return copy(
+        entry = entry.copy(title = title),
+        plan = plan.copy(
+            name = template.name,
+            exercises = plan.exercises.appendingMissingExercises(template.exercises),
+        ),
+    )
+}
 
 data class WorkingWeightSummary(
     val exercise: String,

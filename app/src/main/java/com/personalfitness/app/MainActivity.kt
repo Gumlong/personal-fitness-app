@@ -122,6 +122,7 @@ private fun FitnessHome(
                 saveDraft = repository::saveDraft,
                 deleteDraft = repository::deleteDraft,
                 finishDraft = repository::finishDraft,
+                addPlanExercises = repository::addPlanExercises,
             ),
             bodyProgress = BodyProgressActions(
                 snapshot = current.progress,
