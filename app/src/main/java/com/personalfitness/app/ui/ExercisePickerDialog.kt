@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -114,6 +115,7 @@ internal fun ExerciseSelectionDialog(
     var equipment by rememberSaveable { mutableStateOf<String?>(null) }
     var target by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val resultsState = rememberLazyListState()
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     var customEntry by rememberSaveable { mutableStateOf(false) }
     var customName by rememberSaveable { mutableStateOf("") }
@@ -244,6 +246,7 @@ internal fun ExerciseSelectionDialog(
                         ),
                     )
                     LazyColumn(
+                        state = resultsState,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
