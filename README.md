@@ -2,7 +2,32 @@
 
 一个用于记录训练、管理训练计划和追踪身体变化的中文 Android 应用。日历、计划、体重和健身相册可离线使用。需要复盘或分析照片时，可以用自己的火山方舟 API Key 连接豆包。
 
-当前版本 **0.8.3**，支持 **Android 8.0（API 26）及以上**。
+**[下载 Android 安装包 · v0.8.3](https://github.com/Gumlong/personal-fitness-app/releases/download/v0.8.3/personal-fitness-0.8.3.apk)**　·　[更新说明和 SHA-256 校验文件](https://github.com/Gumlong/personal-fitness-app/releases/tag/v0.8.3)
+
+支持 Android 8.0（API 26）及以上。体验版已关闭调试，沿用项目原有的调试签名。若提示签名冲突，请先保留旧应用，卸载可能导致本地数据丢失。
+
+## 界面预览
+
+下图为交互原型，使用示例数据。点击图片可放大，实际界面以安装包为准。
+
+| 训练日历 | 逐组记录 | 我的进度 |
+| :---: | :---: | :---: |
+| [![训练日历，区分力量、有氧和休息日](previews/calendar.png)](previews/calendar.png) | [![同一动作逐组记录不同重量和次数](previews/record.png)](previews/record.png) | [![训练统计、体重曲线和健身相册入口](previews/progress.png)](previews/progress.png) |
+
+<details>
+<summary>查看计划编辑、完训汇总和 AI 助手</summary>
+
+| 编辑训练计划 | 按重量汇总 | AI 助手 |
+| :---: | :---: | :---: |
+| [![练肩计划里的动作清单](previews/plan.png)](previews/plan.png) | [![同一重量的两组动作共完成 18 次](previews/history.png)](previews/history.png) | [![餐食照片问答与训练复盘示例](previews/ai.png)](previews/ai.png) |
+
+</details>
+
+## 第一次记录训练
+
+在「我的进度」里新建练肩计划，选好动作后，回到「日历」点「记录训练」。第一组做了 15 kg × 8 次，第二组做了 15 kg × 10 次，最后降到 12 kg × 12 次。完训后可以看到 **15 kg 共 2 组、18 次，12 kg 共 1 组、12 次**，每一组的明细也能回看。
+
+如果这个项目对你有帮助，欢迎在仓库右上角点个 **Star ⭐**。有想改进的训练场景，也欢迎[提个 Issue](https://github.com/Gumlong/personal-fitness-app/issues)。
 
 ## 功能
 
@@ -18,9 +43,6 @@
 3. 点击 **测试连接** 检查图文调用权限，然后点 **保存**。目录中出现的模型仍需账号开通和密钥授权。
 
 训练、体重、相册和聊天记录保存在设备上。API Key 使用 Android Keystore 管理的密钥加密保存。AI 聊天会向火山方舟发送当前消息及所需的近期对话文字，训练摘要和照片由你选定并确认后发送。照片发送副本会压缩并移除位置等原始元数据。
-
-## 配置 训练动图
-把Exercises Dataset里的 images 和 videos 两个文件夹一起压成 ZIP，再到「动作库 → 导入素材 ZIP」选择它。也可以直接把数据集zip一起压进去，让 App 读取原库的素材署名。
 
 ## 从源码运行
 
@@ -42,7 +64,7 @@ sh ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
 ## 动作演示
 
-在训练计划中点「添加动作」进入动作库，使用「有演示」筛选能查看预览图或动图的动作。从计划编辑和正在记录的训练中，也可打开「动作演示」。版本 0.7.0 内置 7 个动作的预览和 GIF，包括卧推、硬拉、杠铃深蹲、高位下拉、器械腿屈伸、引体向上和俯卧撑。内置和导入的演示都可以离线播放。 [内置媒体署名与许可](app/src/main/assets/exercise-media/LICENSES.md)
+在训练计划中点「添加动作」进入动作库，使用「有演示」筛选能查看预览图或动图的动作。从计划编辑和正在记录的训练中，也可打开「动作演示」。应用内置 7 个动作的预览和 GIF，包括卧推、硬拉、杠铃深蹲、高位下拉、器械腿屈伸、引体向上和俯卧撑。内置和导入的演示都可以离线播放。 [内置媒体署名与许可](app/src/main/assets/exercise-media/LICENSES.md)
 
 在动作库点「导入素材 ZIP」，从手机选择你有权使用的素材包。导入的素材保存在手机上。
 
