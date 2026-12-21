@@ -64,7 +64,9 @@ import com.personalfitness.app.data.WorkoutKind
 import com.personalfitness.app.data.WorkoutPlan
 import com.personalfitness.app.data.WorkoutSet
 import com.personalfitness.app.data.appendingMissingExercises
+import com.personalfitness.app.data.legacySpeedText
 import com.personalfitness.app.data.planExerciseKey
+import com.personalfitness.app.data.speedText
 import com.personalfitness.app.timer.WorkoutTimer
 import com.personalfitness.app.timer.stopwatchText
 import java.time.LocalDate
@@ -84,32 +86,29 @@ internal data class SetDraft(
     val actionPosition: Int? = null,
     val completedAtMillis: Long? = null,
     val incline: String = "",
-    val pace: String = "",
+    val speed: String = "",
+    val originalPaceSecondsPerKm: Int? = null,
     val isCardioInterval: Boolean = false,
 ) {
     val parsedIncline: Double?
         get() = incline.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..100.0 }
 
-    val parsedPace: Int?
-        get() {
-            val parts = pace.trim().replace('：', ':').split(':', limit = 3)
-            if (parts.size != 2 || parts[1].length != 2) return null
-            if (parts.any { part -> part.isEmpty() || !part.all(Char::isDigit) }) return null
-            val minutes = parts[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
-            val seconds = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
-            val total = minutes * 60L + seconds
-            return total.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
-        }
+    val parsedSpeed: Double?
+        get() = speed.trim().replace(',', '.').replace('，', '.')
+            .takeIf { value -> value.all { it in '0'..'9' || it == '.' } }
+            ?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
 
     fun toWorkoutSet(): WorkoutSet? {
         val name = exercise.trim()
         if (name.isEmpty()) return null
         if (isCardioInterval) {
             val inclinePercent = parsedIncline
-            val paceSecondsPerKm = parsedPace
+            val speedKmh = parsedSpeed
             if (incline.isNotBlank() && inclinePercent == null) return null
-            if (pace.isNotBlank() && paceSecondsPerKm == null) return null
-            if (inclinePercent == null && paceSecondsPerKm == null) return null
+            if (speed.isNotBlank() && speedKmh == null) return null
+            if (inclinePercent == null && speedKmh == null) return null
+            // Changing a note or incline must not replace a precise old pace with rounded speed.
+            val keptPace = originalPaceSecondsPerKm?.takeIf { it > 0 && speedKmh == legacySpeedText(it).toDouble() }
             return WorkoutSet(
                 exercise = name,
                 weightKg = null,
@@ -119,7 +118,8 @@ internal data class SetDraft(
                 actionPosition = actionPosition,
                 completedAtMillis = completedAtMillis,
                 inclinePercent = inclinePercent,
-                paceSecondsPerKm = paceSecondsPerKm,
+                paceSecondsPerKm = keptPace,
+                speedKmh = if (keptPace == null) speedKmh else null,
             )
         }
         val reps = repetitions.trim().toIntOrNull() ?: return null
@@ -140,27 +140,38 @@ internal data class SetDraft(
             actionPosition = set.actionPosition,
             completedAtMillis = set.completedAtMillis,
             incline = set.inclinePercent?.let(::weightText).orEmpty(),
-            pace = set.paceSecondsPerKm?.let { seconds ->
-                "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
-            }.orEmpty(),
+            speed = set.speedText().orEmpty(),
+            originalPaceSecondsPerKm = set.paceSecondsPerKm,
             isCardioInterval = set.isCardioInterval,
         )
     }
 }
 
-private val setDraftSaver = listSaver<List<SetDraft>, String>(
+// Before v5, saved editor rows stored minutes:seconds instead of km/h at index 9.
+private fun savedPaceSeconds(text: String): Int? {
+    val parts = text.trim().replace('：', ':').split(':')
+    if (parts.size != 2 || parts[1].length != 2) return null
+    val minutes = parts[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+    val seconds = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+    return (minutes * 60L + seconds).takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+}
+
+internal val setDraftSaver = listSaver<List<SetDraft>, String>(
     save = { rows ->
-        listOf("v4") + rows.flatMap { set ->
+        listOf("v5") + rows.flatMap { set ->
             listOf(
                 set.fieldId.toString(), set.exercise, set.weight, set.repetitions,
                 set.exerciseId.orEmpty(), set.isWarmup.toString(), set.actionPosition?.toString().orEmpty(),
                 set.completedAtMillis?.toString().orEmpty(),
-                set.incline, set.pace, set.isCardioInterval.toString(),
+                set.incline, set.speed, set.isCardioInterval.toString(),
+                set.originalPaceSecondsPerKm?.toString().orEmpty(),
             )
         }
     },
     restore = { values ->
-        val (headerSize, rowSize) = when (values.firstOrNull()) {
+        val version = values.firstOrNull()
+        val (headerSize, rowSize) = when (version) {
+            "v5" -> 1 to 12
             "v4" -> 1 to 11
             "v3" -> 1 to 8
             "v2" -> 1 to 7
@@ -169,6 +180,8 @@ private val setDraftSaver = listSaver<List<SetDraft>, String>(
         values.drop(headerSize).chunked(rowSize).mapNotNull { row ->
             val id = row.firstOrNull()?.toIntOrNull()
             if (id == null || row.size != rowSize) return@mapNotNull null
+            val oldFormat = version == "v4"
+            val pace = if (oldFormat) savedPaceSeconds(row[9]) else row.getOrNull(11)?.toIntOrNull()
             SetDraft(
                 fieldId = id,
                 exercise = row[1],
@@ -179,7 +192,8 @@ private val setDraftSaver = listSaver<List<SetDraft>, String>(
                 actionPosition = row.getOrNull(6)?.toIntOrNull(),
                 completedAtMillis = row.getOrNull(7)?.toLongOrNull(),
                 incline = row.getOrNull(8).orEmpty(),
-                pace = row.getOrNull(9).orEmpty(),
+                speed = if (oldFormat) pace?.let(::legacySpeedText).orEmpty() else row.getOrNull(9).orEmpty(),
+                originalPaceSecondsPerKm = pace,
                 isCardioInterval = row.getOrNull(10).toBoolean(),
             )
         }
@@ -488,7 +502,7 @@ internal fun WorkoutEditor(
                 val completed = set.toWorkoutSet()
                 if (completed == null) {
                     error = if (set.isCardioInterval) {
-                        "第 ${index + 1} 段需要动作名称和有效的坡度或配速。"
+                        "第 ${index + 1} 段需要动作名称和有效的坡度或速度。"
                     } else {
                         "第 ${index + 1} 组需要动作名称和有效次数，重量可留空。"
                     }
@@ -693,7 +707,7 @@ internal fun WorkoutEditor(
                                     actionPosition = action.position,
                                     completedAtMillis = wallClock(),
                                     incline = byCopy?.incline.orEmpty(),
-                                    pace = byCopy?.pace.orEmpty(),
+                                    speed = byCopy?.speed.orEmpty(),
                                     isCardioInterval = isCardio,
                                 )
                             )

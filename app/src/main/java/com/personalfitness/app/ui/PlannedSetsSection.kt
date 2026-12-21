@@ -244,7 +244,7 @@ internal fun PlannedSetDialog(
                 if (draft.isCardioInterval) {
                     legacySet?.let {
                         Text(
-                            "旧版组次 ${legacySetMetrics(it)}。确认分段后将保存坡度或配速。",
+                            "旧版组次 ${legacySetMetrics(it)}。确认分段后将保存坡度或速度。",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -285,9 +285,9 @@ private fun legacySetMetrics(set: SetDraft): String {
 @Composable
 private fun CardioSetInputs(draft: SetDraft, onChange: (SetDraft) -> Unit) {
     val inclineError = draft.incline.isNotBlank() && draft.parsedIncline == null
-    val paceError = draft.pace.isNotBlank() && draft.parsedPace == null
+    val speedError = draft.speed.isNotBlank() && draft.parsedSpeed == null
     Text(
-        "坡度和配速至少填写一项。",
+        "坡度和速度至少填写一项。",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
     )
@@ -302,14 +302,14 @@ private fun CardioSetInputs(draft: SetDraft, onChange: (SetDraft) -> Unit) {
         supportingText = if (inclineError) ({ Text("请输入 0 到 100 之间的坡度。") }) else null,
     )
     OutlinedTextField(
-        value = draft.pace,
-        onValueChange = { onChange(draft.copy(pace = it)) },
-        modifier = Modifier.fillMaxWidth().testTag("set-pace"),
-        label = { Text("配速（分:秒/公里）") },
-        placeholder = { Text("例如 6:30") },
+        value = draft.speed,
+        onValueChange = { onChange(draft.copy(speed = it)) },
+        modifier = Modifier.fillMaxWidth().testTag("set-speed"),
+        label = { Text("速度（km/h）") },
+        placeholder = { Text("例如 4.5") },
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
-        isError = paceError,
-        supportingText = if (paceError) ({ Text("请输入有效配速，例如 6:30。") }) else null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        isError = speedError,
+        supportingText = if (speedError) ({ Text("请输入大于 0 的速度，例如 4.5。") }) else null,
     )
 }

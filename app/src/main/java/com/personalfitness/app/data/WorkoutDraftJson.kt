@@ -25,6 +25,7 @@ internal fun WorkoutDraft.encode(): String = JSONObject().apply {
                     put("completedAtMillis", set.completedAtMillis)
                     put("inclinePercent", set.inclinePercent)
                     put("paceSecondsPerKm", set.paceSecondsPerKm)
+                    put("speedKmh", set.speedKmh)
                 })
             }
         })
@@ -75,6 +76,7 @@ internal fun WorkoutDraftRow.decode(): WorkoutDraft {
                     completedAtMillis = set.longOrNull("completedAtMillis"),
                     inclinePercent = set.doubleOrNull("inclinePercent"),
                     paceSecondsPerKm = set.intOrNull("paceSecondsPerKm"),
+                    speedKmh = set.doubleOrNull("speedKmh"),
                 )
             },
             planId = entry.longOrNull("planId"),

@@ -15,8 +15,9 @@ data class WorkoutSet(
     val completedAtMillis: Long? = null,
     val inclinePercent: Double? = null,
     val paceSecondsPerKm: Int? = null,
+    val speedKmh: Double? = null,
 ) {
-    val isCardioInterval: Boolean get() = inclinePercent != null || paceSecondsPerKm != null
+    val isCardioInterval: Boolean get() = inclinePercent != null || speedKmh != null || paceSecondsPerKm != null
 }
 
 data class WorkoutEntry(

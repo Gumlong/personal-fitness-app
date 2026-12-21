@@ -1,7 +1,17 @@
 package com.personalfitness.app.data
 
 import java.math.BigDecimal
-import java.util.Locale
+import java.math.RoundingMode
+
+internal fun legacySpeedText(secondsPerKm: Int): String {
+    // Old pace inputs allowed very long intervals. Avoid rounding a positive speed to zero.
+    val scale = if (secondsPerKm > 360_000) 8 else 2
+    return BigDecimal.valueOf(3600).divide(BigDecimal.valueOf(secondsPerKm.toLong()), scale, RoundingMode.HALF_UP)
+        .stripTrailingZeros().toPlainString()
+}
+
+internal fun WorkoutSet.speedText(): String? =
+    speedKmh?.let(::metricValue) ?: paceSecondsPerKm?.takeIf { it > 0 }?.let(::legacySpeedText)
 
 internal fun cardioIntervalMetrics(set: WorkoutSet): String {
     if (!set.isCardioInterval) {
@@ -10,9 +20,7 @@ internal fun cardioIntervalMetrics(set: WorkoutSet): String {
     }
     return listOfNotNull(
         set.inclinePercent?.let { "坡度 " + metricValue(it) + "%" },
-        set.paceSecondsPerKm?.let { seconds ->
-            "配速 " + String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60) + " /公里"
-        },
+        set.speedText()?.let { "速度 $it km/h" },
     ).joinToString(" · ")
 }
 

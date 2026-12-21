@@ -55,7 +55,7 @@ class WorkoutRepositoryTest {
             createVersionOneDatabase(databaseName)
 
             Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
                 .useDatabase { database ->
                     val repository = WorkoutRepository(database)
@@ -81,7 +81,7 @@ class WorkoutRepositoryTest {
             createVersionTwoDatabase(databaseName)
 
             Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
                 .useDatabase { database ->
                     val repository = WorkoutRepository(database)
@@ -160,7 +160,7 @@ class WorkoutRepositoryTest {
         try {
             createVersionThreeDatabase(databaseName)
             Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
                 .useDatabase { database ->
                     val repository = WorkoutRepository(database)
@@ -276,6 +276,10 @@ class WorkoutRepositoryTest {
             val valid = WorkoutSet("跑步", null, 0, paceSecondsPerKm = 390)
             for (invalid in listOf(
                 valid.copy(paceSecondsPerKm = 0),
+                valid.copy(speedKmh = 4.5),
+                valid.copy(paceSecondsPerKm = null, speedKmh = 0.0),
+                valid.copy(paceSecondsPerKm = null, speedKmh = -1.0),
+                valid.copy(paceSecondsPerKm = null, speedKmh = Double.POSITIVE_INFINITY),
                 valid.copy(inclinePercent = Double.NaN),
                 valid.copy(inclinePercent = 101.0),
                 valid.copy(weightKg = 5.0),
@@ -304,7 +308,7 @@ class WorkoutRepositoryTest {
         try {
             createVersionFiveDatabase(databaseName)
             Room.databaseBuilder(context, WorkoutDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_5_6)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7)
                 .build()
                 .useDatabase { database ->
                     val repository = WorkoutRepository(database)
@@ -338,6 +342,50 @@ class WorkoutRepositoryTest {
                 }
         } finally {
             context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun versionSixKeepsOriginalPaceAndAddsSpeedToDraftAndHistory() = runBlocking {
+        val name = "fitness-speed-upgrade-${UUID.randomUUID()}.db"
+        try {
+            createVersionFiveDatabase(name)
+            val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(name)
+                .callback(object : SupportSQLiteOpenHelper.Callback(6) {
+                    override fun onCreate(db: SupportSQLiteDatabase) = Unit
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        MIGRATION_5_6.migrate(db)
+                        db.execSQL("DELETE FROM workout_drafts")
+                        db.execSQL(
+                            """UPDATE workout_sets SET weightKg = NULL, repetitions = 0, inclinePercent = 8.5,
+                               paceSecondsPerKm = 390 WHERE workoutId = 11""",
+                        )
+                    }
+                }).build()
+            FrameworkSQLiteOpenHelperFactory().create(config).use { it.writableDatabase }
+            Room.databaseBuilder(context, WorkoutDatabase::class.java, name)
+                .addMigrations(MIGRATION_6_7)
+                .build().useDatabase { database ->
+                    val repository = WorkoutRepository(database)
+                    val plan = repository.plans.first().first { it.id == 7L }
+                    val draft = repository.startPlan(date, plan)
+                    val first = draft.entry.sets.single()
+                    assertEquals(390, first.paceSecondsPerKm)
+                    assertNull(first.speedKmh)
+                    assertEquals("坡度 8.5% · 速度 9.23 km/h", cardioIntervalMetrics(first))
+                    val second = first.copy(inclinePercent = null, paceSecondsPerKm = null, speedKmh = 4.5)
+                    val intervals = listOf(first, second)
+                    repository.saveDraft(draft.copy(entry = draft.entry.copy(sets = intervals)))
+                    val resumed = requireNotNull(repository.draft.first())
+                    assertEquals(intervals, resumed.entry.sets)
+                    assertEquals(SaveWorkoutResult.SAVED, repository.finishDraft(resumed.entry))
+                    val stored = repository.entries.first().first { it.id == 11L }
+                    assertEquals(intervals, stored.sets)
+                    assertEquals(150L, stored.durationSeconds)
+                }
+        } finally {
+            context.deleteDatabase(name)
         }
     }
 

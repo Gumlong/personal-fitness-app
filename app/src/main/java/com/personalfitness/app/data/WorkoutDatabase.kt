@@ -89,13 +89,20 @@ internal val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+internal val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Keep original pace values intact. New intervals store the actual treadmill setting.
+        db.execSQL("ALTER TABLE workout_sets ADD COLUMN speedKmh REAL")
+    }
+}
+
 @Database(
     entities = [
         WorkoutRow::class, WorkoutSetRow::class, WorkoutPlanRow::class,
         PlannedExerciseRow::class, WorkoutDraftRow::class,
         WeightRecordRow::class, WeightGoalRow::class, FitnessPhotoRow::class,
     ],
-    version = 6,
+    version = 7,
 )
 abstract class WorkoutDatabase : RoomDatabase() {
     abstract fun workoutDao(): WorkoutDao
@@ -106,7 +113,7 @@ abstract class WorkoutDatabase : RoomDatabase() {
             context.applicationContext,
             WorkoutDatabase::class.java,
             "fitness-workouts.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
     }
 }
 
@@ -148,6 +155,7 @@ data class WorkoutSetRow(
     val completedAtMillis: Long? = null,
     val inclinePercent: Double? = null,
     val paceSecondsPerKm: Int? = null,
+    val speedKmh: Double? = null,
 )
 
 data class WorkoutWithSets(

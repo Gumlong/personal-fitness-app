@@ -66,6 +66,7 @@ class AssistantTrainingSummaryTest {
             title = "爬坡训练",
             sets = listOf(
                 WorkoutSet("跑步机爬坡", null, 0, inclinePercent = 8.5, paceSecondsPerKm = 390),
+                WorkoutSet("跑步机慢走", null, 0, speedKmh = 4.5),
                 WorkoutSet("旧跑步记录", 12.5, 8),
             ),
         )
@@ -73,7 +74,8 @@ class AssistantTrainingSummaryTest {
         val summary = requireNotNull(buildAssistantTrainingSummary(listOf(entry), emptyList(), range, false))
 
         assertTrue(summary.contains("有氧：1 次"))
-        assertTrue(summary.contains("跑步机爬坡 · 坡度 8.5% · 配速 6:30 /公里"))
+        assertTrue(summary.contains("跑步机爬坡 · 坡度 8.5% · 速度 9.23 km/h"))
+        assertTrue(summary.contains("跑步机慢走 · 速度 4.5 km/h"))
         assertFalse(summary.contains("旧跑步记录"))
         assertFalse(summary.contains("12.5 kg"))
         assertFalse(summary.contains("重量未填 × 0 次"))

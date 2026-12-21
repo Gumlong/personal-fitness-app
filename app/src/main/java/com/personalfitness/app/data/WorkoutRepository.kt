@@ -208,6 +208,7 @@ class WorkoutRepository(private val database: WorkoutDatabase) {
                         completedAtMillis = set.completedAtMillis,
                         inclinePercent = set.inclinePercent,
                         paceSecondsPerKm = set.paceSecondsPerKm,
+                        speedKmh = set.speedKmh,
                     )
                 })
             }
@@ -242,6 +243,7 @@ private fun WorkoutWithSets.toEntry(): WorkoutEntry = WorkoutEntry(
             completedAtMillis = set.completedAtMillis,
             inclinePercent = set.inclinePercent,
             paceSecondsPerKm = set.paceSecondsPerKm,
+            speedKmh = set.speedKmh,
         )
     },
     planId = workout.planId,
@@ -299,7 +301,8 @@ private fun isValidSet(set: WorkoutSet): Boolean {
     return if (set.isCardioInterval) {
         set.repetitions == 0 && set.weightKg == null &&
             (set.inclinePercent?.let { it.isFinite() && it in 0.0..100.0 } ?: true) &&
-            (set.paceSecondsPerKm?.let { it > 0 } ?: true)
+            (set.paceSecondsPerKm?.let { it > 0 && set.speedKmh == null } ?: true) &&
+            (set.speedKmh?.let { it.isFinite() && it > 0 } ?: true)
     } else {
         set.repetitions > 0 && validWeight(set.weightKg)
     }
